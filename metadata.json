@@ -1,0 +1,6 @@
+{
+  "name": "SHOP LIVREUR",
+  "description": "Application intelligente de scan QR code, tri GPS et navigation sur carte du Sénégal pour les livreurs de SHOP CONNECT.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

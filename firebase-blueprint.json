@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "Courier": {
+      "title": "Courier",
+      "description": "Profil du livreur SHOP LIVREUR partage avec SHOP CONNECT.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "city": { "type": "string", "maxLength": 80 },
+        "vehicleType": { "type": "string", "enum": ["moto", "scooter", "voiture", "velo"] },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "gpsSharingEnabled": { "type": "boolean" },
+        "currentLat": { "type": "number" },
+        "currentLng": { "type": "number" },
+        "deliveryFeePerOrder": { "type": "number" },
+        "deliveredCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "totalDistanceKm": { "type": "number" },
+        "totalEarningsFcfa": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "phone",
+        "city",
+        "vehicleType",
+        "gpsSharingEnabled",
+        "currentLat",
+        "currentLng",
+        "deliveryFeePerOrder",
+        "deliveredCount",
+        "failedCount",
+        "totalDistanceKm",
+        "totalEarningsFcfa",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Commande partagee entre SHOP CONNECT et SHOP LIVREUR.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 32 },
+        "qrToken": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedCourierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "customerAddress": { "type": "string", "maxLength": 240 },
+        "customerNeighborhood": { "type": "string", "maxLength": 100 },
+        "customerCity": { "type": "string", "maxLength": 80 },
+        "customerPhotoUrl": { "type": "string", "maxLength": 500 },
+        "customerLat": { "type": "number" },
+        "customerLng": { "type": "number" },
+        "productName": { "type": "string", "maxLength": 160 },
+        "productPhotoUrl": { "type": "string", "maxLength": 500 },
+        "productCategory": { "type": "string", "maxLength": 80 },
+        "quantity": { "type": "number" },
+        "totalPriceFcfa": { "type": "number" },
+        "merchantName": { "type": "string", "maxLength": 120 },
+        "merchantPhone": { "type": "string", "maxLength": 32 },
+        "paymentStatus": { "type": "string", "enum": ["paye", "a_la_livraison"] },
+        "deliveryStatus": { "type": "string", "enum": ["en_attente", "scannee", "en_cours", "livree", "absent"] },
+        "deliveryFeeFcfa": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "distanceKmAtScan": { "type": "number" },
+        "orderDate": { "type": "string", "format": "date-time" },
+        "scannedAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "deliveryLat": { "type": "number" },
+        "deliveryLng": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "orderNumber",
+        "qrToken",
+        "assignedCourierId",
+        "createdByUid",
+        "customerName",
+        "customerPhone",
+        "customerAddress",
+        "customerNeighborhood",
+        "customerCity",
+        "customerLat",
+        "customerLng",
+        "productName",
+        "productCategory",
+        "quantity",
+        "totalPriceFcfa",
+        "merchantName",
+        "merchantPhone",
+        "paymentStatus",
+        "deliveryStatus",
+        "deliveryFeeFcfa",
+        "orderDate",
+        "updatedAt"
+      ]
+    },
+    "DeliveryEvent": {
+      "title": "DeliveryEvent",
+      "description": "Journal immutable des operations de livraison (scan, demarrage, livree, absent).",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 32 },
+        "courierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["scan", "tour_start", "delivered", "absent", "rescheduled"] },
+        "message": { "type": "string", "maxLength": 300 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "recipientTarget": { "type": "string", "enum": ["client_et_commercant", "systeme"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventId",
+        "orderId",
+        "orderNumber",
+        "courierId",
+        "type",
+        "message",
+        "lat",
+        "lng",
+        "recipientTarget",
+        "createdAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Notification envoyee au client ou au commercant dans SHOP CONNECT.",
+      "type": "object",
+      "properties": {
+        "notifId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 32 },
+        "courierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientRole": { "type": "string", "enum": ["client", "commercant"] },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 320 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "notifId",
+        "orderId",
+        "orderNumber",
+        "courierId",
+        "recipientRole",
+        "recipientName",
+        "title",
+        "body",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/couriers/{courierId}": {
+      "schema": { "$ref": "#/entities/Courier" },
+      "description": "Profil et statistiques du livreur (lecture/ecriture proprietaire uniquement)."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Commandes partagees SHOP CONNECT / SHOP LIVREUR accessibles uniquement au livreur assigne."
+    },
+    "/deliveryEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/DeliveryEvent" },
+      "description": "Historique immutable des scans et confirmations de livraison."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Notifications destinees au client et au commercant lors des livraisons."
+    }
+  }
+}

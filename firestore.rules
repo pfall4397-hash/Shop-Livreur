@@ -1,0 +1,282 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLatLng(lat, lng) {
+      return lat is number && lng is number
+        && lat >= -90 && lat <= 90
+        && lng >= -180 && lng <= 180;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || (data[key] is number);
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || (data[key] is timestamp);
+    }
+
+    // ---- Entity Validation Blueprints ----
+    function isValidCourier(data, courierId) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'email', 'phone', 'city', 'vehicleType',
+          'gpsSharingEnabled', 'currentLat', 'currentLng',
+          'deliveryFeePerOrder', 'deliveredCount', 'failedCount',
+          'totalDistanceKm', 'totalEarningsFcfa', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'phone', 'city', 'vehicleType',
+          'photoUrl', 'gpsSharingEnabled', 'currentLat', 'currentLng',
+          'deliveryFeePerOrder', 'deliveredCount', 'failedCount',
+          'totalDistanceKm', 'totalEarningsFcfa', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == courierId && data.uid == request.auth.uid
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 32
+        && data.city is string && data.city.size() <= 80
+        && data.vehicleType in ['moto', 'scooter', 'voiture', 'velo']
+        && isOptionalString(data, 'photoUrl', 500)
+        && data.gpsSharingEnabled is bool
+        && isValidLatLng(data.currentLat, data.currentLng)
+        && data.deliveryFeePerOrder is number && data.deliveryFeePerOrder >= 0 && data.deliveryFeePerOrder <= 100000
+        && data.deliveredCount is number && data.deliveredCount >= 0
+        && data.failedCount is number && data.failedCount >= 0
+        && data.totalDistanceKm is number && data.totalDistanceKm >= 0
+        && data.totalEarningsFcfa is number && data.totalEarningsFcfa >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'orderNumber', 'qrToken', 'assignedCourierId', 'createdByUid',
+          'customerName', 'customerPhone', 'customerAddress', 'customerNeighborhood',
+          'customerCity', 'customerLat', 'customerLng',
+          'productName', 'productCategory', 'quantity', 'totalPriceFcfa',
+          'merchantName', 'merchantPhone', 'paymentStatus', 'deliveryStatus',
+          'deliveryFeeFcfa', 'orderDate', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'orderNumber', 'qrToken', 'assignedCourierId', 'createdByUid',
+          'customerName', 'customerPhone', 'customerAddress', 'customerNeighborhood',
+          'customerCity', 'customerPhotoUrl', 'customerLat', 'customerLng',
+          'productName', 'productPhotoUrl', 'productCategory', 'quantity', 'totalPriceFcfa',
+          'merchantName', 'merchantPhone', 'paymentStatus', 'deliveryStatus',
+          'deliveryFeeFcfa', 'notes', 'distanceKmAtScan',
+          'orderDate', 'scannedAt', 'deliveredAt', 'deliveryLat', 'deliveryLng', 'updatedAt'
+        ])
+        && data.orderId is string && data.orderId == orderId && isValidId(data.orderId)
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 32
+        && data.qrToken is string && isValidId(data.qrToken)
+        && data.assignedCourierId is string && isValidId(data.assignedCourierId)
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 32
+        && data.customerAddress is string && data.customerAddress.size() <= 240
+        && data.customerNeighborhood is string && data.customerNeighborhood.size() <= 100
+        && data.customerCity is string && data.customerCity.size() <= 80
+        && isOptionalString(data, 'customerPhotoUrl', 500)
+        && isValidLatLng(data.customerLat, data.customerLng)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160
+        && isOptionalString(data, 'productPhotoUrl', 500)
+        && data.productCategory is string && data.productCategory.size() <= 80
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 1000
+        && data.totalPriceFcfa is number && data.totalPriceFcfa >= 0 && data.totalPriceFcfa <= 50000000
+        && data.merchantName is string && data.merchantName.size() <= 120
+        && data.merchantPhone is string && data.merchantPhone.size() <= 32
+        && data.paymentStatus in ['paye', 'a_la_livraison']
+        && data.deliveryStatus in ['en_attente', 'scannee', 'en_cours', 'livree', 'absent']
+        && data.deliveryFeeFcfa is number && data.deliveryFeeFcfa >= 0 && data.deliveryFeeFcfa <= 100000
+        && isOptionalString(data, 'notes', 400)
+        && isOptionalNumber(data, 'distanceKmAtScan')
+        && data.orderDate is timestamp
+        && isOptionalTimestamp(data, 'scannedAt')
+        && isOptionalTimestamp(data, 'deliveredAt')
+        && isOptionalNumber(data, 'deliveryLat')
+        && isOptionalNumber(data, 'deliveryLng')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryEvent(data, eventId) {
+      return data.keys().hasAll([
+          'eventId', 'orderId', 'orderNumber', 'courierId',
+          'type', 'message', 'lat', 'lng', 'recipientTarget', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventId', 'orderId', 'orderNumber', 'courierId',
+          'type', 'message', 'lat', 'lng', 'recipientTarget', 'createdAt'
+        ])
+        && data.eventId is string && data.eventId == eventId && isValidId(data.eventId)
+        && data.orderId is string && isValidId(data.orderId)
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 32
+        && data.courierId is string && data.courierId == request.auth.uid
+        && data.type in ['scan', 'tour_start', 'delivered', 'absent', 'rescheduled']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+        && isValidLatLng(data.lat, data.lng)
+        && data.recipientTarget in ['client_et_commercant', 'systeme']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, notifId) {
+      return data.keys().hasAll([
+          'notifId', 'orderId', 'orderNumber', 'courierId',
+          'recipientRole', 'recipientName', 'title', 'body', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'notifId', 'orderId', 'orderNumber', 'courierId',
+          'recipientRole', 'recipientName', 'title', 'body', 'read', 'createdAt'
+        ])
+        && data.notifId is string && data.notifId == notifId && isValidId(data.notifId)
+        && data.orderId is string && isValidId(data.orderId)
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 32
+        && data.courierId is string && data.courierId == request.auth.uid
+        && data.recipientRole in ['client', 'commercant']
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 320
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Collection Rules ----
+
+    // 1. Courier Profiles (strictly private to owner)
+    match /couriers/{courierId} {
+      allow get: if isSignedIn() && isValidId(courierId) && request.auth.uid == courierId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(courierId)
+        && request.auth.uid == courierId
+        && isValidCourier(incoming(), courierId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(courierId)
+        && request.auth.uid == courierId
+        && isValidCourier(incoming(), courierId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'city', 'vehicleType', 'photoUrl', 'gpsSharingEnabled', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentLat', 'currentLng', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'deliveredCount', 'failedCount', 'totalDistanceKm', 'totalEarningsFcfa', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // 2. Orders (shared SHOP CONNECT / SHOP LIVREUR; strictly assigned courier or creator)
+    match /orders/{orderId} {
+      allow get: if isSignedIn()
+        && isValidId(orderId)
+        && (resource.data.assignedCourierId == request.auth.uid || resource.data.createdByUid == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && resource.data.assignedCourierId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().assignedCourierId == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && resource.data.assignedCourierId == request.auth.uid
+        && incoming().orderId == existing().orderId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().qrToken == existing().qrToken
+        && incoming().assignedCourierId == existing().assignedCourierId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().orderDate == existing().orderDate
+        && incoming().updatedAt == request.time
+        // Terminal State Locking: delivered orders cannot be modified (prevents double delivery)
+        && existing().deliveryStatus != 'livree'
+        && (
+          // Action: QR Scan registration
+          (incoming().deliveryStatus == 'scannee'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'scannedAt', 'distanceKmAtScan', 'updatedAt'])) ||
+          // Action: Start route / set active
+          (incoming().deliveryStatus == 'en_cours'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'updatedAt'])) ||
+          // Action: Confirm delivery
+          (incoming().deliveryStatus == 'livree'
+            && incoming().deliveredAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'deliveredAt', 'deliveryLat', 'deliveryLng', 'notes', 'updatedAt'])) ||
+          // Action: Client absent / reschedule
+          (incoming().deliveryStatus == 'absent'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'notes', 'deliveryLat', 'deliveryLng', 'updatedAt'])) ||
+          (incoming().deliveryStatus == 'en_attente'
+            && existing().deliveryStatus == 'absent'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'notes', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // 3. Delivery Events (immutable audit log)
+    match /deliveryEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && resource.data.courierId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.courierId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && isValidDeliveryEvent(incoming(), eventId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.assignedCourierId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // 4. Notifications (shared with SHOP CONNECT client & merchant)
+    match /notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && resource.data.courierId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.courierId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(notifId)
+        && isValidNotification(incoming(), notifId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.assignedCourierId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
