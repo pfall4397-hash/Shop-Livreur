@@ -39,7 +39,14 @@ import {
   updateCourierInfo,
   updateCourierLocation,
 } from './lib/firestoreService';
-import { DAKAR_DEFAULT, haversineKm, sortAndOptimizeOrders } from './lib/geo';
+import {
+  DAKAR_DEFAULT,
+  haversineKm,
+  readLastGpsPosition,
+  saveLastGpsPosition,
+  smoothGpsCoords,
+  sortAndOptimizeOrders,
+} from './lib/geo';
 import {
   enqueueOfflineAction,
   readOfflineQueue,
@@ -71,8 +78,15 @@ function ShopLivreurApp() {
   const [screen, setScreen] = useState<AppScreen>('scanner');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<'distance' | 'route'>('route');
-  const [courierPos, setCourierPos] = useState<Coordinates>(DAKAR_DEFAULT);
+  const [courierPos, setCourierPos] = useState<Coordinates>(
+    () => readLastGpsPosition() || DAKAR_DEFAULT
+  );
+  const [sortAnchorPos, setSortAnchorPos] = useState<Coordinates>(
+    () => readLastGpsPosition() || DAKAR_DEFAULT
+  );
   const [gpsActive, setGpsActive] = useState(false);
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const lastRawGpsRef = useRef<Coordinates | null>(readLastGpsPosition());
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -117,10 +131,14 @@ function ShopLivreurApp() {
         try {
           const p = await ensureCourierProfile(nextUser);
           setProfile(p);
-          setCourierPos({
+          const savedGps = readLastGpsPosition();
+          const initialPos = savedGps || {
             lat: p.currentLat || DAKAR_DEFAULT.lat,
             lng: p.currentLng || DAKAR_DEFAULT.lng,
-          });
+          };
+          setCourierPos(initialPos);
+          setSortAnchorPos(initialPos);
+          lastRawGpsRef.current = initialPos;
           refreshLocalEvents(nextUser.uid);
         } catch (err) {
           console.error(err);
@@ -233,6 +251,34 @@ function ShopLivreurApp() {
     [uid, gpsEnabled]
   );
 
+  const applyIncomingGps = useCallback(
+    (pos: GeolocationPosition, forceSnap: boolean) => {
+      const raw = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      const acc = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : null;
+
+      setGpsActive(true);
+      if (acc !== null && Number.isFinite(acc)) {
+        setGpsAccuracy(acc);
+      }
+
+      const smoothed = forceSnap
+        ? raw
+        : smoothGpsCoords(lastRawGpsRef.current, raw, acc);
+      if (!smoothed) return;
+
+      lastRawGpsRef.current = smoothed;
+      setCourierPos(smoothed);
+      saveLastGpsPosition(smoothed);
+      saveCourierGpsThrottled(smoothed);
+
+      // Update order sorting anchor only on meaningful moves (>= 50m) so list never jumps
+      setSortAnchorPos((prev) =>
+        haversineKm(prev, smoothed) * 1000 >= 50 ? smoothed : prev
+      );
+    },
+    [saveCourierGpsThrottled]
+  );
+
   const requestRealGps = useCallback(() => {
     if (!navigator.geolocation) {
       showToast('Géolocalisation non prise en charge sur cet appareil.');
@@ -240,19 +286,16 @@ function ShopLivreurApp() {
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setCourierPos(coords);
-        setGpsActive(true);
-        saveCourierGpsThrottled(coords);
+        applyIncomingGps(pos, true);
         showToast('Position GPS actualisée.');
       },
       () => {
         setGpsActive(false);
         showToast('GPS indisponible — utilisez la position simulée sur la carte.');
       },
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
     );
-  }, [saveCourierGpsThrottled, showToast]);
+  }, [applyIncomingGps, showToast]);
 
   useEffect(() => {
     if (!uid || !gpsEnabled || !navigator.geolocation) {
@@ -261,23 +304,20 @@ function ShopLivreurApp() {
     }
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setCourierPos(coords);
-        setGpsActive(true);
-        saveCourierGpsThrottled(coords);
+        applyIncomingGps(pos, false);
       },
       () => {
-        setGpsActive(false);
+        // Keep last valid GPS position smoothly instead of blanking out on a single timeout
       },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 4000, timeout: 15000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [uid, gpsEnabled, saveCourierGpsThrottled]);
+  }, [uid, gpsEnabled, applyIncomingGps]);
 
-  // 5. Ranked / Sorted orders from closest to farthest
+  // 5. Ranked / Sorted orders from closest to farthest using stabilized anchor
   const rankedOrders = useMemo<RankedOrder[]>(() => {
-    return sortAndOptimizeOrders(orders, courierPos, sortMode);
-  }, [orders, courierPos, sortMode]);
+    return sortAndOptimizeOrders(orders, sortAnchorPos, sortMode);
+  }, [orders, sortAnchorPos, sortMode]);
 
   const pendingOrders = useMemo(
     () => rankedOrders.filter((o) => o.deliveryStatus !== 'livree' && o.deliveryStatus !== 'absent'),
@@ -540,7 +580,11 @@ function ShopLivreurApp() {
   };
 
   const handleSimulatePosition = (coords: Coordinates, label: string) => {
+    lastRawGpsRef.current = coords;
     setCourierPos(coords);
+    setSortAnchorPos(coords);
+    setGpsAccuracy(null);
+    saveLastGpsPosition(coords);
     if (uid && profile?.gpsSharingEnabled) {
       void updateCourierLocation(uid, coords);
     }
@@ -655,6 +699,7 @@ function ShopLivreurApp() {
         <SenegalMap
           courierPos={courierPos}
           gpsActive={gpsActive}
+          gpsAccuracy={gpsAccuracy}
           rankedOrders={rankedOrders}
           activeOrder={selectedOrder}
           nextOrder={nextPendingOrder}
@@ -759,6 +804,7 @@ function ShopLivreurApp() {
         <SenegalMap
           courierPos={courierPos}
           gpsActive={gpsActive}
+          gpsAccuracy={gpsAccuracy}
           rankedOrders={rankedOrders}
           activeOrder={selectedOrder}
           nextOrder={nextPendingOrder}

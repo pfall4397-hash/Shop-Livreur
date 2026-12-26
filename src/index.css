@@ -110,6 +110,16 @@
   animation: courierPulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+/* Smooth glide transition for real-time courier marker (disabled while zooming) */
+.shop-livreur-courier-pin {
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.leaflet-zoom-anim .shop-livreur-courier-pin {
+  transition: none !important;
+}
+
 /* Smooth scan laser */
 @keyframes scanBeam {
   0% {

@@ -215,3 +215,121 @@ export async function fetchRoadRoute(
 export function buildExternalGpsUrl(lat: number, lng: number, label: string): string {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}&travelmode=driving&dir_action=navigate&destination_name=${encodeURIComponent(label)}`;
 }
+
+const LAST_GPS_KEY = 'shop_livreur_last_gps_v1';
+
+export function readLastGpsPosition(): Coordinates | null {
+  try {
+    const raw = localStorage.getItem(LAST_GPS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      typeof parsed?.lat === 'number' &&
+      typeof parsed?.lng === 'number' &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lng)
+    ) {
+      return { lat: parsed.lat, lng: parsed.lng };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastGpsPosition(coords: Coordinates): void {
+  try {
+    localStorage.setItem(
+      LAST_GPS_KEY,
+      JSON.stringify({
+        lat: Number(coords.lat.toFixed(6)),
+        lng: Number(coords.lng.toFixed(6)),
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Smooths noisy raw mobile GPS readings using an adaptive low-pass filter.
+ * Ignores sub-8m jitter and low-accuracy spikes while keeping real movement responsive.
+ */
+export function smoothGpsCoords(
+  prev: Coordinates | null,
+  raw: Coordinates,
+  accuracyMeters?: number | null
+): Coordinates | null {
+  if (!prev) return raw;
+
+  const movedMeters = haversineKm(prev, raw) * 1000;
+  const accuracy = typeof accuracyMeters === 'number' && accuracyMeters > 0 ? accuracyMeters : 25;
+
+  // Reject very noisy readings unless the courier clearly relocated far away
+  if (accuracy > 180 && movedMeters < 250) {
+    return null;
+  }
+
+  // Filter stationary drift (jitter smaller than 8m or smaller than a fraction of error radius)
+  if (movedMeters < 8) {
+    return null;
+  }
+
+  // Snap immediately on large real jumps (e.g. simulator switch or fresh lock after tunnel)
+  if (movedMeters > 160) {
+    return raw;
+  }
+
+  // Stronger smoothing when accuracy is moderate; crisper tracking when GPS lock is tight
+  const alpha = accuracy <= 15 ? 0.65 : accuracy <= 35 ? 0.45 : 0.28;
+  return {
+    lat: prev.lat + (raw.lat - prev.lat) * alpha,
+    lng: prev.lng + (raw.lng - prev.lng) * alpha,
+  };
+}
+
+/**
+ * Fast shortest distance (in meters) from a GPS point to a road polyline.
+ * Used to trigger automatic OSRM route recalculation only when the courier deviates off-route.
+ */
+export function distanceToPolylineMeters(
+  point: Coordinates,
+  polyline: Array<[number, number]>
+): number {
+  if (polyline.length === 0) return Infinity;
+  if (polyline.length === 1) {
+    return haversineKm(point, { lat: polyline[0][0], lng: polyline[0][1] }) * 1000;
+  }
+
+  const cosLat = Math.cos((point.lat * Math.PI) / 180);
+  const metersPerDegLat = 111320;
+  const metersPerDegLng = 111320 * cosLat;
+
+  const px = point.lng * metersPerDegLng;
+  const py = point.lat * metersPerDegLat;
+
+  let minSq = Infinity;
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const ax = polyline[i][1] * metersPerDegLng;
+    const ay = polyline[i][0] * metersPerDegLat;
+    const bx = polyline[i + 1][1] * metersPerDegLng;
+    const by = polyline[i + 1][0] * metersPerDegLat;
+
+    const abx = bx - ax;
+    const aby = by - ay;
+    const lenSq = abx * abx + aby * aby;
+    let t = 0;
+    if (lenSq > 0) {
+      t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+    }
+    const cx = ax + t * abx;
+    const cy = ay + t * aby;
+    const dx = px - cx;
+    const dy = py - cy;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < minSq) minSq = dSq;
+  }
+
+  return Math.sqrt(minSq);
+}
+

@@ -12,8 +12,10 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import {
   buildExternalGpsUrl,
+  distanceToPolylineMeters,
   fetchRoadRoute,
   formatDistance,
+  haversineKm,
   SENEGAL_BOUNDS,
   SENEGAL_CITY_PRESETS,
 } from '../lib/geo';
@@ -23,6 +25,7 @@ import { RankedOrder } from './OrdersScreen';
 interface SenegalMapProps {
   courierPos: Coordinates;
   gpsActive: boolean;
+  gpsAccuracy?: number | null;
   rankedOrders: RankedOrder[];
   activeOrder: RankedOrder | null;
   nextOrder: RankedOrder | null;
@@ -46,6 +49,7 @@ const SIM_SPOTS: Array<{ label: string; lat: number; lng: number }> = [
 export function SenegalMap({
   courierPos,
   gpsActive,
+  gpsAccuracy,
   rankedOrders,
   activeOrder,
   nextOrder,
@@ -58,9 +62,21 @@ export function SenegalMap({
 }: SenegalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const orderMarkersLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
+  const courierMarkerRef = useRef<L.Marker | null>(null);
+  const accuracyCircleRef = useRef<L.Circle | null>(null);
 
+  // Refs for smart throttling & deviation-only route recalculation
+  const lastRouteOriginRef = useRef<Coordinates | null>(null);
+  const lastRouteOrderIdRef = useRef<string | null>(null);
+  const lastRouteFetchTsRef = useRef<number>(0);
+  const currentPolylineRef = useRef<Array<[number, number]>>([]);
+  const followModeRef = useRef<boolean>(false);
+  const onSelectOrderRef = useRef(onSelectOrder);
+  onSelectOrderRef.current = onSelectOrder;
+
+  const [followMode, setFollowMode] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{
     distanceKm: number;
     durationMin: number;
@@ -70,16 +86,50 @@ export function SenegalMap({
   const [showSimMenu, setShowSimMenu] = useState(false);
   const [routeRefreshKey, setRouteRefreshKey] = useState(0);
 
-  // Initialize Leaflet OpenStreetMap once
+  // Keep follow ref synced with state
+  useEffect(() => {
+    followModeRef.current = followMode;
+  }, [followMode]);
+
+  // Keep screen awake on mobile while live GPS map is open
+  useEffect(() => {
+    if (!gpsActive || !('wakeLock' in navigator)) return;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let cancelled = false;
+    (navigator as unknown as { wakeLock: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock
+      .request('screen')
+      .then((s) => {
+        if (cancelled) {
+          void s.release();
+        } else {
+          sentinel = s;
+        }
+      })
+      .catch(() => {
+        // Ignore unsupported wake lock errors
+      });
+    return () => {
+      cancelled = true;
+      if (sentinel) void sentinel.release();
+    };
+  }, [gpsActive]);
+
+  // 1. Initialize Leaflet OpenStreetMap once with smooth canvas/panning
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
       center: [courierPos.lat, courierPos.lng],
-      zoom: 12,
+      zoom: 13,
       minZoom: 6,
       maxZoom: 19,
       zoomControl: false,
+      preferCanvas: true,
+      fadeAnimation: true,
+      zoomAnimation: true,
+      markerZoomAnimation: true,
+      inertia: true,
+      inertiaDeceleration: 3000,
       maxBounds: [
         [10.8, -19.2],
         [18.2, -9.8],
@@ -89,55 +139,110 @@ export function SenegalMap({
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap',
       maxZoom: 19,
+      updateWhenIdle: false,
+      updateWhenZooming: false,
+      keepBuffer: 4,
     }).addTo(map);
 
     L.control.zoom({ position: 'topright' }).addTo(map);
 
-    markersLayerRef.current = L.layerGroup().addTo(map);
     routeLayerRef.current = L.layerGroup().addTo(map);
-    mapRef.current = map;
+    orderMarkersLayerRef.current = L.layerGroup().addTo(map);
 
-    // Ensure proper size calculation inside flexible split layouts
-    setTimeout(() => map.invalidateSize(), 120);
+    // Persistent GPS accuracy halo + courier dot (updated in place via setLatLng — zero flicker!)
+    accuracyCircleRef.current = L.circle([courierPos.lat, courierPos.lng], {
+      radius: 25,
+      color: '#2563EB',
+      weight: 1,
+      opacity: 0.25,
+      fillColor: '#3B82F6',
+      fillOpacity: 0.1,
+      interactive: false,
+    }).addTo(map);
 
-    return () => {
-      map.remove();
-      mapRef.current = null;
-      markersLayerRef.current = null;
-      routeLayerRef.current = null;
-    };
-  }, []);
-
-  // Re-render markers whenever courier or orders change
-  useEffect(() => {
-    const layer = markersLayerRef.current;
-    const map = mapRef.current;
-    if (!layer || !map) return;
-
-    layer.clearLayers();
-
-    // Courier real-time marker
     const courierIcon = L.divIcon({
       className: 'shop-livreur-courier-pin',
       html: `
-        <div style="position:relative;width:28px;height:28px;display:flex;align-items:center;justify-content:center;">
-          <span class="courier-pulse-ring" style="position:absolute;inset:0;border-radius:9999px;background:rgba(37,99,235,0.45);"></span>
-          <span style="width:16px;height:16px;border-radius:9999px;background:#2563EB;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(15,23,42,0.35);"></span>
+        <div style="position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
+          <span class="courier-pulse-ring" style="position:absolute;inset:0;border-radius:9999px;background:rgba(37,99,235,0.42);"></span>
+          <span style="width:16px;height:16px;border-radius:9999px;background:#2563EB;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(15,23,42,0.38);"></span>
         </div>
       `,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14],
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
     });
 
-    L.marker([courierPos.lat, courierPos.lng], { icon: courierIcon, zIndexOffset: 1000 })
+    courierMarkerRef.current = L.marker([courierPos.lat, courierPos.lng], {
+      icon: courierIcon,
+      zIndexOffset: 1200,
+    })
       .bindPopup(
-        `<div style="min-width:140px"><div style="font-weight:700;color:#0F172A;font-size:13px">Votre position</div><div style="font-size:11px;color:#475569;margin-top:2px">${
-          gpsActive ? 'GPS actif en temps réel' : 'Position de départ'
-        }</div></div>`
+        `<div style="min-width:140px"><div style="font-weight:700;color:#0F172A;font-size:13px">Votre position</div><div style="font-size:11px;color:#475569;margin-top:2px">Suivi GPS fluide activé</div></div>`
       )
-      .addTo(layer);
+      .addTo(map);
 
-    // Order delivery markers
+    // Automatically pause auto-follow when the courier drags the map to look around
+    map.on('dragstart', () => {
+      if (followModeRef.current) {
+        followModeRef.current = false;
+        setFollowMode(false);
+      }
+    });
+
+    mapRef.current = map;
+
+    // ResizeObserver keeps tiles razor sharp when resizing or toggling split view
+    const ro = new ResizeObserver(() => {
+      map.invalidateSize({ animate: false });
+    });
+    ro.observe(containerRef.current);
+
+    setTimeout(() => map.invalidateSize({ animate: false }), 120);
+
+    return () => {
+      ro.disconnect();
+      map.remove();
+      mapRef.current = null;
+      orderMarkersLayerRef.current = null;
+      routeLayerRef.current = null;
+      courierMarkerRef.current = null;
+      accuracyCircleRef.current = null;
+    };
+  }, []);
+
+  // 2. Smoothly glide persistent courier marker & accuracy circle without recreating DOM nodes
+  useEffect(() => {
+    const marker = courierMarkerRef.current;
+    const circle = accuracyCircleRef.current;
+    const map = mapRef.current;
+    if (!marker || !circle || !map) return;
+
+    marker.setLatLng([courierPos.lat, courierPos.lng]);
+    circle.setLatLng([courierPos.lat, courierPos.lng]);
+
+    if (gpsActive && typeof gpsAccuracy === 'number' && gpsAccuracy > 0) {
+      circle.setRadius(Math.min(180, Math.max(12, gpsAccuracy)));
+      circle.setStyle({ opacity: 0.25, fillOpacity: 0.1 });
+    } else {
+      circle.setStyle({ opacity: 0, fillOpacity: 0 });
+    }
+
+    if (followModeRef.current) {
+      map.panTo([courierPos.lat, courierPos.lng], {
+        animate: true,
+        duration: 0.5,
+        easeLinearity: 0.25,
+      });
+    }
+  }, [courierPos.lat, courierPos.lng, gpsActive, gpsAccuracy]);
+
+  // 3. Render order pins ONLY when orders list or active order changes (zero flicker on GPS ticks)
+  useEffect(() => {
+    const layer = orderMarkersLayerRef.current;
+    if (!layer) return;
+
+    layer.clearLayers();
+
     rankedOrders.forEach((order) => {
       const isActive = activeOrder?.orderId === order.orderId;
       const isDone = order.deliveryStatus === 'livree';
@@ -160,7 +265,7 @@ export function SenegalMap({
           isActive ? 14 : 12
         }px;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 4px 12px rgba(15,23,42,0.28);transform:${
           isActive ? 'scale(1.06)' : 'scale(1)'
-        };transition:transform 0.15s ease;">
+        };">
             ${text}
           </div>
         `,
@@ -181,28 +286,56 @@ export function SenegalMap({
       );
 
       marker.on('click', () => {
-        onSelectOrder(order.orderId);
+        onSelectOrderRef.current(order.orderId);
       });
 
       marker.addTo(layer);
     });
-  }, [courierPos, gpsActive, rankedOrders, activeOrder?.orderId, onSelectOrder]);
+  }, [rankedOrders, activeOrder?.orderId]);
 
-  // Compute and draw OSRM road route from courier to active order
+  // 4. Smart OSRM routing: recalculate ONLY on new order, manual refresh, >80m move (throttled), or >90m deviation
   useEffect(() => {
     const routeLayer = routeLayerRef.current;
     const map = mapRef.current;
     if (!routeLayer || !map) return;
 
-    routeLayer.clearLayers();
     if (!activeOrder) {
+      routeLayer.clearLayers();
+      currentPolylineRef.current = [];
+      lastRouteOrderIdRef.current = null;
+      lastRouteOriginRef.current = null;
       setRouteInfo(null);
+      return;
+    }
+
+    const orderChanged = lastRouteOrderIdRef.current !== activeOrder.orderId;
+    const manualRefresh = routeRefreshKey > 0 && !orderChanged;
+    const now = Date.now();
+    const movedSinceLastRouteMeters = lastRouteOriginRef.current
+      ? haversineKm(lastRouteOriginRef.current, courierPos) * 1000
+      : Infinity;
+    const deviatedMeters =
+      currentPolylineRef.current.length > 1
+        ? distanceToPolylineMeters(courierPos, currentPolylineRef.current)
+        : Infinity;
+
+    const shouldRefetch =
+      orderChanged ||
+      manualRefresh ||
+      (now - lastRouteFetchTsRef.current >= 5000 &&
+        (movedSinceLastRouteMeters >= 80 || deviatedMeters >= 90));
+
+    if (!shouldRefetch) {
       return;
     }
 
     let cancelled = false;
     const run = async () => {
       setLoadingRoute(true);
+      lastRouteFetchTsRef.current = now;
+      lastRouteOriginRef.current = courierPos;
+      lastRouteOrderIdRef.current = activeOrder.orderId;
+
       const res = await fetchRoadRoute(
         courierPos,
         { lat: activeOrder.customerLat, lng: activeOrder.customerLng },
@@ -210,7 +343,9 @@ export function SenegalMap({
       );
       if (cancelled) return;
 
-      // Clean outline + teal route line
+      routeLayer.clearLayers();
+      currentPolylineRef.current = res.polyline;
+
       L.polyline(res.polyline, {
         color: '#FFFFFF',
         weight: 8,
@@ -235,13 +370,18 @@ export function SenegalMap({
       });
       setLoadingRoute(false);
 
-      const bounds = line.getBounds();
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, {
-          paddingTopLeft: [48, 86],
-          paddingBottomRight: [48, 190],
-          maxZoom: 15,
-        });
+      // Fit full itinerary ONLY when selecting a new stop (or manual refresh when not actively following)
+      if ((orderChanged || manualRefresh) && !followModeRef.current) {
+        const bounds = line.getBounds();
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, {
+            paddingTopLeft: [48, 86],
+            paddingBottomRight: [48, 190],
+            maxZoom: 15,
+            animate: true,
+            duration: 0.45,
+          });
+        }
       }
     };
 
@@ -262,10 +402,22 @@ export function SenegalMap({
   const focusPreset = (lat: number, lng: number, zoom: number) => {
     const map = mapRef.current;
     if (!map) return;
+    setFollowMode(false);
     if (zoom <= 7) {
       map.fitBounds(SENEGAL_BOUNDS, { padding: [20, 20] });
     } else {
-      map.flyTo([lat, lng], zoom, { duration: 0.6 });
+      map.flyTo([lat, lng], zoom, { duration: 0.55 });
+    }
+  };
+
+  const handleToggleFollow = () => {
+    const next = !followMode;
+    setFollowMode(next);
+    if (next) {
+      onRequestRealGps();
+      mapRef.current?.flyTo([courierPos.lat, courierPos.lng], Math.max(mapRef.current.getZoom(), 15), {
+        duration: 0.45,
+      });
     }
   };
 
@@ -292,24 +444,36 @@ export function SenegalMap({
         ))}
       </div>
 
-      {/* Floating Right Controls: Center GPS / Simulate Position / Recalculate */}
+      {/* Real-time GPS accuracy caption when active */}
+      {gpsActive && typeof gpsAccuracy === 'number' && gpsAccuracy > 0 && (
+        <div className="absolute left-3 top-14 z-[400] bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-lg px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs pointer-events-none">
+          GPS actif · <span className="font-mono tabular-nums">±{Math.round(gpsAccuracy)} m</span>
+          {followMode ? ' · Suivi auto' : ''}
+        </div>
+      )}
+
+      {/* Floating Right Controls: Auto-Follow GPS / Recalculate / Simulate Position */}
       <div className="absolute right-3 top-28 z-[400] flex flex-col gap-2">
         <button
           type="button"
-          onClick={() => {
-            onRequestRealGps();
-            mapRef.current?.flyTo([courierPos.lat, courierPos.lng], 14, { duration: 0.5 });
-          }}
-          className="w-11 h-11 rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-sm flex items-center justify-center text-blue-600 hover:bg-blue-50 cursor-pointer"
-          title="Centrer sur ma position GPS"
-          aria-label="Centrer sur ma position GPS"
+          onClick={handleToggleFollow}
+          className={`w-11 h-11 rounded-2xl border shadow-sm flex items-center justify-center transition-colors cursor-pointer ${
+            followMode
+              ? 'bg-blue-600 border-blue-600 text-white'
+              : 'bg-white/95 backdrop-blur-md border-slate-200 text-blue-600 hover:bg-blue-50'
+          }`}
+          title={followMode ? 'Suivi GPS actif (toucher pour libérer)' : 'Suivre ma position GPS'}
+          aria-label="Suivre ma position GPS"
         >
           <Crosshair className="w-5 h-5" />
         </button>
 
         <button
           type="button"
-          onClick={() => setRouteRefreshKey((k) => k + 1)}
+          onClick={() => {
+            lastRouteFetchTsRef.current = 0;
+            setRouteRefreshKey((k) => k + 1);
+          }}
           className="w-11 h-11 rounded-2xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-sm flex items-center justify-center text-teal-700 hover:bg-teal-50 cursor-pointer"
           title="Recalculer l'itinéraire"
           aria-label="Recalculer l'itinéraire"
@@ -339,6 +503,8 @@ export function SenegalMap({
               key={spot.label}
               type="button"
               onClick={() => {
+                setFollowMode(false);
+                lastRouteFetchTsRef.current = 0;
                 onSimulatePosition({ lat: spot.lat, lng: spot.lng }, spot.label);
                 setShowSimMenu(false);
               }}
@@ -357,9 +523,7 @@ export function SenegalMap({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-xs text-teal-800 font-semibold">
-                  <span className="font-mono">
-                    {activeOrder.orderNumber}
-                  </span>
+                  <span className="font-mono">{activeOrder.orderNumber}</span>
                   <span aria-hidden="true">·</span>
                   <span>Arrêt #{activeOrder.rank}</span>
                   {routeInfo && (
