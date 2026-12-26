@@ -4,11 +4,9 @@ import {
   doc,
   getDoc,
   getDocs,
-  increment,
   limit,
   query,
   serverTimestamp,
-  setDoc,
   Timestamp,
   updateDoc,
   where,
@@ -20,9 +18,47 @@ import {
   ShopOrder,
   VehicleType,
 } from '../types';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db } from './firebase';
 import { DAKAR_DEFAULT, estimateRoadKm } from './geo';
-import { SHOP_CONNECT_SAMPLE_ORDERS } from './sampleOrders';
+import {
+  appendLocalEvent,
+  clearLocalAbsentMeta,
+  normalizeShopConnectOrder,
+  RawShopConnectOrder,
+  readLocalScanMeta,
+  saveLocalAbsentMeta,
+  saveLocalScanMeta,
+} from './shopConnectAdapter';
+
+const PREFS_KEY_PREFIX = 'shop_livreur_prefs_v1_';
+const VALID_ID_RE = /^[a-zA-Z0-9_\-]+$/;
+
+interface LocalCourierPrefs {
+  fullName?: string;
+  phone?: string;
+  city?: string;
+  vehicleType?: VehicleType;
+  gpsSharingEnabled?: boolean;
+  currentLat?: number;
+  currentLng?: number;
+}
+
+function readLocalPrefs(uid: string): LocalCourierPrefs {
+  try {
+    const raw = localStorage.getItem(`${PREFS_KEY_PREFIX}${uid}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPrefs(uid: string, prefs: LocalCourierPrefs): void {
+  try {
+    localStorage.setItem(`${PREFS_KEY_PREFIX}${uid}`, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -34,45 +70,64 @@ function clampString(val: string | undefined, max: number): string {
 }
 
 /**
- * Ensures the signed-in courier has a profile document in /couriers/{uid}.
+ * Loads the courier profile from SHOP CONNECT's shared `users/{uid}` collection
+ * merged with local delivery preferences (vehicle, GPS sharing toggle).
  */
 export async function ensureCourierProfile(user: User): Promise<CourierProfile> {
-  const path = `couriers/${user.uid}`;
+  const prefs = readLocalPrefs(user.uid);
+  let remote: Record<string, unknown> = {};
+
   try {
-    const ref = doc(db, 'couriers', user.uid);
-    const snap = await getDoc(ref);
+    const snap = await getDoc(doc(db, 'users', user.uid));
     if (snap.exists()) {
-      return snap.data() as CourierProfile;
+      remote = snap.data() as Record<string, unknown>;
     }
-
-    const initial: Record<string, unknown> = {
-      uid: user.uid,
-      fullName: clampString(user.displayName || 'Livreur Shop Connect', 120),
-      email: clampString(user.email || '', 160),
-      phone: '+221 77 000 00 00',
-      city: 'Dakar',
-      vehicleType: 'moto',
-      gpsSharingEnabled: true,
-      currentLat: DAKAR_DEFAULT.lat,
-      currentLng: DAKAR_DEFAULT.lng,
-      deliveryFeePerOrder: 1500,
-      deliveredCount: 0,
-      failedCount: 0,
-      totalDistanceKm: 0,
-      totalEarningsFcfa: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (user.photoURL) {
-      initial.photoUrl = clampString(user.photoURL, 500);
-    }
-
-    await setDoc(ref, initial);
-    const createdSnap = await getDoc(ref);
-    return createdSnap.data() as CourierProfile;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  } catch {
+    // Read may be unavailable offline; fall back cleanly to Auth + local prefs
   }
+
+  const nowTs = Timestamp.now();
+  return {
+    uid: user.uid,
+    fullName: clampString(
+      prefs.fullName ||
+        (typeof remote.displayName === 'string' ? remote.displayName : '') ||
+        user.displayName ||
+        user.email?.split('@')[0] ||
+        'Livreur Shop Connect',
+      120
+    ),
+    email: clampString(
+      (typeof remote.email === 'string' ? remote.email : '') || user.email || '',
+      160
+    ),
+    phone: clampString(
+      prefs.phone ||
+        (typeof remote.phone === 'string' ? remote.phone : '') ||
+        user.phoneNumber ||
+        '',
+      32
+    ),
+    city: clampString(
+      prefs.city || (typeof remote.city === 'string' ? remote.city : '') || 'Dakar',
+      80
+    ),
+    vehicleType: prefs.vehicleType || 'moto',
+    photoUrl:
+      (typeof remote.photoUrl === 'string' && remote.photoUrl) ||
+      user.photoURL ||
+      undefined,
+    gpsSharingEnabled: prefs.gpsSharingEnabled ?? true,
+    currentLat: prefs.currentLat ?? DAKAR_DEFAULT.lat,
+    currentLng: prefs.currentLng ?? DAKAR_DEFAULT.lng,
+    deliveryFeePerOrder: 1500,
+    deliveredCount: 0,
+    failedCount: 0,
+    totalDistanceKm: 0,
+    totalEarningsFcfa: 0,
+    createdAt: nowTs,
+    updatedAt: nowTs,
+  };
 }
 
 export async function updateCourierInfo(
@@ -85,18 +140,26 @@ export async function updateCourierInfo(
     gpsSharingEnabled: boolean;
   }
 ): Promise<void> {
-  const path = `couriers/${uid}`;
+  const prev = readLocalPrefs(uid);
+  writeLocalPrefs(uid, {
+    ...prev,
+    fullName: clampString(updates.fullName, 120),
+    phone: clampString(updates.phone, 32),
+    city: clampString(updates.city, 80) || 'Dakar',
+    vehicleType: updates.vehicleType,
+    gpsSharingEnabled: Boolean(updates.gpsSharingEnabled),
+  });
+
+  // Best-effort sync to SHOP CONNECT's shared users/{uid} doc if allowed by rules
   try {
-    await updateDoc(doc(db, 'couriers', uid), {
-      fullName: clampString(updates.fullName, 120) || 'Livreur Shop Connect',
-      phone: clampString(updates.phone, 32),
-      city: clampString(updates.city, 80) || 'Dakar',
-      vehicleType: updates.vehicleType,
-      gpsSharingEnabled: Boolean(updates.gpsSharingEnabled),
+    await updateDoc(doc(db, 'users', uid), {
+      displayName: clampString(updates.fullName, 80),
+      phone: clampString(updates.phone, 30),
+      city: clampString(updates.city, 80),
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  } catch {
+    // Keep local preferences safely even if shared profile rules restrict specific keys
   }
 }
 
@@ -104,92 +167,89 @@ export async function updateCourierLocation(
   uid: string,
   coords: Coordinates
 ): Promise<void> {
-  const path = `couriers/${uid}`;
-  try {
-    await updateDoc(doc(db, 'couriers', uid), {
-      currentLat: Number(coords.lat.toFixed(6)),
-      currentLng: Number(coords.lng.toFixed(6)),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const prev = readLocalPrefs(uid);
+  writeLocalPrefs(uid, {
+    ...prev,
+    currentLat: Number(coords.lat.toFixed(6)),
+    currentLng: Number(coords.lng.toFixed(6)),
+  });
 }
 
 /**
- * Seeds realistic SHOP CONNECT sample orders assigned to this courier so
- * scanning, sorting, map navigation, and notifications can be tested end-to-end.
- */
-export async function seedShopConnectOrders(uid: string): Promise<number> {
-  const path = 'orders';
-  try {
-    const batch = writeBatch(db);
-    let createdCount = 0;
-
-    for (const seed of SHOP_CONNECT_SAMPLE_ORDERS) {
-      const orderRef = doc(db, 'orders', seed.orderId);
-      const existing = await getDoc(orderRef);
-      if (existing.exists()) {
-        continue;
-      }
-
-      batch.set(orderRef, {
-        orderId: seed.orderId,
-        orderNumber: seed.orderNumber,
-        qrToken: seed.qrToken,
-        assignedCourierId: uid,
-        createdByUid: uid,
-        customerName: seed.customerName,
-        customerPhone: seed.customerPhone,
-        customerAddress: seed.customerAddress,
-        customerNeighborhood: seed.customerNeighborhood,
-        customerCity: seed.customerCity,
-        customerLat: seed.customerLat,
-        customerLng: seed.customerLng,
-        productName: seed.productName,
-        productCategory: seed.productCategory,
-        quantity: seed.quantity,
-        totalPriceFcfa: seed.totalPriceFcfa,
-        merchantName: seed.merchantName,
-        merchantPhone: seed.merchantPhone,
-        paymentStatus: seed.paymentStatus,
-        deliveryStatus: 'en_attente',
-        deliveryFeeFcfa: seed.deliveryFeeFcfa,
-        notes: seed.notes,
-        orderDate: Timestamp.now(),
-        updatedAt: serverTimestamp(),
-      });
-      createdCount += 1;
-    }
-
-    if (createdCount > 0) {
-      await batch.commit();
-    }
-    return createdCount;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-/**
- * Extracts a clean opaque QR token from raw scanned string (supports JSON payload or plain token).
+ * Extracts a clean opaque QR token or orderId from raw scanned string.
+ * Handles SHOP CONNECT / CHOP-CONNECT URLs like:
+ * https://pfall4397-hash.github.io/CHOP-CONNECT/#order-ord_1798294320507_59i1r
  */
 export function extractQrToken(rawValue: string): string {
   const trimmed = rawValue.trim();
   if (!trimmed) return '';
+
+  // 1. JSON payload
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
       if (typeof parsed.qrToken === 'string') return parsed.qrToken.trim();
       if (typeof parsed.token === 'string') return parsed.token.trim();
       if (typeof parsed.orderId === 'string') return parsed.orderId.trim();
+      if (typeof parsed.id === 'string') return parsed.id.trim();
     } catch {
-      // Fall through to plain token
+      // Fall through
     }
   }
-  if (trimmed.startsWith('SHOPCONNECT:')) {
-    return trimmed.replace('SHOPCONNECT:', '').trim();
+
+  // 2. Known string prefixes
+  if (/^(SHOPCONNECT|CHOPCONNECT):/i.test(trimmed)) {
+    return trimmed.replace(/^(SHOPCONNECT|CHOPCONNECT):/i, '').trim();
   }
+
+  // 3. Full HTTP(S) URLs
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+
+      const paramKeys = ['orderId', 'order', 'token', 'qr', 'qrToken', 'id'];
+      for (const key of paramKeys) {
+        const val = url.searchParams.get(key);
+        if (val && val.trim()) {
+          return val.trim().replace(/^order[-_:]/i, '');
+        }
+      }
+
+      if (url.hash) {
+        const hashClean = decodeURIComponent(url.hash.replace(/^#\/?/, '').trim());
+        const hashOrderMatch = hashClean.match(/(?:^|\/)order[-_/:]([a-zA-Z0-9_\-]+)/i);
+        if (hashOrderMatch?.[1]) {
+          return hashOrderMatch[1];
+        }
+        const hashParamIdx = hashClean.indexOf('?');
+        if (hashParamIdx >= 0) {
+          const hp = new URLSearchParams(hashClean.slice(hashParamIdx + 1));
+          for (const key of paramKeys) {
+            const val = hp.get(key);
+            if (val && val.trim()) return val.trim().replace(/^order[-_:]/i, '');
+          }
+        }
+        if (VALID_ID_RE.test(hashClean)) {
+          return hashClean.replace(/^order[-_:]/i, '');
+        }
+      }
+
+      const segments = url.pathname.split('/').filter(Boolean);
+      const last = segments[segments.length - 1];
+      if (last && /^ord[_-]/i.test(last)) {
+        return last;
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 4. Direct hash/prefix like "#order-ord_123" or "order-ord_123"
+  const prefixMatch = trimmed.match(/^#?\/?order[-_/:]([a-zA-Z0-9_\-]+)$/i);
+  if (prefixMatch?.[1]) {
+    return prefixMatch[1];
+  }
+
   return trimmed;
 }
 
@@ -200,11 +260,12 @@ export interface ScanResult {
 }
 
 /**
- * Resolves a QR token against the shared SHOP CONNECT orders collection,
- * prevents duplicates and double deliveries, and logs the scan event.
+ * Resolves a scanned SHOP CONNECT QR code against the shared Firestore `orders` collection.
+ * Automatically normalizes SHOP CONNECT fields and prevents duplicates / double delivery.
  */
 export async function scanOrderByToken(
   uid: string,
+  courierName: string,
   rawQrValue: string,
   courierPos: Coordinates,
   loadedOrders: ShopOrder[]
@@ -214,36 +275,74 @@ export async function scanOrderByToken(
     return { status: 'not_found', message: 'QR code vide ou invalide.' };
   }
 
-  // First check already-loaded orders assigned to courier
+  // 1. Check already-loaded orders assigned to this courier
   let matched = loadedOrders.find(
     (o) =>
-      o.qrToken.toLowerCase() === token.toLowerCase() ||
       o.orderId.toLowerCase() === token.toLowerCase() ||
+      o.qrToken.toLowerCase() === token.toLowerCase() ||
       o.orderNumber.toLowerCase() === token.toLowerCase()
   );
 
-  // If not found in local memory, query Firestore directly scoped to assignedCourierId
+  // 2. Direct lookup by document ID in SHOP CONNECT's `orders` collection
+  let permissionDenied = false;
+  if (!matched && VALID_ID_RE.test(token)) {
+    try {
+      const snap = await getDoc(doc(db, 'orders', token));
+      if (snap.exists()) {
+        const raw = snap.data() as RawShopConnectOrder;
+        const normalized = normalizeShopConnectOrder(snap.id, raw, uid);
+        if (normalized.assignedCourierId && normalized.assignedCourierId !== uid) {
+          return {
+            status: 'not_found',
+            message: `La commande ${normalized.orderNumber} est attribuée à un autre livreur.`,
+          };
+        }
+        matched = normalized;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        permissionDenied = true;
+      }
+    }
+  }
+
+  // 3. Fallback: scoped query for courierId == uid
   if (!matched) {
     try {
       const q = query(
         collection(db, 'orders'),
-        where('assignedCourierId', '==', uid),
-        where('qrToken', '==', token),
-        limit(1)
+        where('courierId', '==', uid),
+        limit(50)
       );
       const snap = await getDocs(q);
-      if (!snap.empty) {
-        matched = snap.docs[0].data() as ShopOrder;
+      for (const d of snap.docs) {
+        const raw = d.data() as RawShopConnectOrder;
+        const norm = normalizeShopConnectOrder(d.id, raw, uid);
+        if (
+          norm.orderId.toLowerCase() === token.toLowerCase() ||
+          norm.orderNumber.toLowerCase() === token.toLowerCase() ||
+          norm.qrToken.toLowerCase() === token.toLowerCase()
+        ) {
+          matched = norm;
+          break;
+        }
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'orders');
+    } catch {
+      // Ignore if query rejected
     }
   }
 
   if (!matched) {
+    if (permissionDenied) {
+      return {
+        status: 'not_found',
+        message: `Commande « ${token} » protégée : demandez au commerçant sur SHOP CONNECT de saisir votre ID livreur (${uid}) dans la fiche commande, puis scannez à nouveau.`,
+      };
+    }
     return {
       status: 'not_found',
-      message: `Aucune commande Shop Connect trouvée pour le code « ${token} » dans vos livraisons attribuées.`,
+      message: `Commande « ${token} » introuvable dans SHOP CONNECT.`,
     };
   }
 
@@ -255,7 +354,8 @@ export async function scanOrderByToken(
     };
   }
 
-  if (matched.deliveryStatus === 'scannee' || matched.deliveryStatus === 'en_cours') {
+  const localScans = readLocalScanMeta(uid);
+  if (localScans[matched.orderId] && matched.assignedCourierId === uid) {
     return {
       status: 'duplicate',
       order: matched,
@@ -268,216 +368,193 @@ export async function scanOrderByToken(
     lng: matched.customerLng,
   });
 
-  const orderPath = `orders/${matched.orderId}`;
-  try {
-    const batch = writeBatch(db);
-    const orderRef = doc(db, 'orders', matched.orderId);
-    batch.update(orderRef, {
-      deliveryStatus: 'scannee',
-      scannedAt: serverTimestamp(),
-      distanceKmAtScan: distKm,
-      updatedAt: serverTimestamp(),
-    });
+  // Save scan metadata locally so we never inject unknown fields into Shop Connect's schema
+  saveLocalScanMeta(uid, matched.orderId, distKm);
+  clearLocalAbsentMeta(uid, matched.orderId);
 
-    const eventId = makeId('evt_scan');
-    batch.set(doc(db, 'deliveryEvents', eventId), {
-      eventId,
-      orderId: matched.orderId,
-      orderNumber: matched.orderNumber,
-      courierId: uid,
-      type: 'scan',
-      message: clampString(`QR scanné pour ${matched.customerName} (${matched.customerNeighborhood})`, 300),
-      lat: Number(courierPos.lat.toFixed(6)),
-      lng: Number(courierPos.lng.toFixed(6)),
-      recipientTarget: 'systeme',
-      createdAt: serverTimestamp(),
-    });
+  appendLocalEvent(uid, {
+    orderId: matched.orderId,
+    orderNumber: matched.orderNumber,
+    courierId: uid,
+    type: 'scan',
+    message: `QR scanné pour ${matched.customerName} (${matched.customerNeighborhood})`,
+    lat: Number(courierPos.lat.toFixed(6)),
+    lng: Number(courierPos.lng.toFixed(6)),
+  });
 
-    await batch.commit();
-
-    return {
-      status: 'added',
-      order: { ...matched, deliveryStatus: 'scannee', distanceKmAtScan: distKm },
-      message: `Commande ${matched.orderNumber} ajoutée — ${matched.customerName} (${distKm.toFixed(1)} km).`,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, orderPath);
+  // Try updating status to 'in_delivery' in SHOP CONNECT if not already in_delivery
+  if (matched.deliveryStatus !== 'en_cours') {
+    try {
+      await updateDoc(doc(db, 'orders', matched.orderId), {
+        orderStatus: 'in_delivery',
+        courierId: uid,
+        courierName: clampString(courierName, 80),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // If rules restrict claiming unassigned orders, local scan still keeps order visible if already assigned
+    }
   }
+
+  return {
+    status: 'added',
+    order: {
+      ...matched,
+      assignedCourierId: matched.assignedCourierId || uid,
+      deliveryStatus: matched.deliveryStatus === 'en_cours' ? 'en_cours' : 'scannee',
+      distanceKmAtScan: distKm,
+    },
+    message: `Commande ${matched.orderNumber} ajoutée — ${matched.customerName} (${distKm.toFixed(1)} km).`,
+  };
 }
 
 export async function startOrderDelivery(
   uid: string,
+  courierName: string,
   order: ShopOrder,
   courierPos: Coordinates
 ): Promise<void> {
   if (order.deliveryStatus === 'livree' || order.deliveryStatus === 'en_cours') return;
-  const orderPath = `orders/${order.orderId}`;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'orders', order.orderId), {
-      deliveryStatus: 'en_cours',
+    await updateDoc(doc(db, 'orders', order.orderId), {
+      orderStatus: 'in_delivery',
+      courierId: uid,
+      courierName: clampString(courierName, 80),
       updatedAt: serverTimestamp(),
     });
-
-    const eventId = makeId('evt_start');
-    batch.set(doc(db, 'deliveryEvents', eventId), {
-      eventId,
-      orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      type: 'tour_start',
-      message: clampString(`Livraison démarrée vers ${order.customerName}`, 300),
-      lat: Number(courierPos.lat.toFixed(6)),
-      lng: Number(courierPos.lng.toFixed(6)),
-      recipientTarget: 'client_et_commercant',
-      createdAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, orderPath);
+  } catch {
+    // Rules may keep merchant in charge of status transitions before delivery
   }
+  appendLocalEvent(uid, {
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    courierId: uid,
+    type: 'tour_start',
+    message: `Livraison démarrée vers ${order.customerName}`,
+    lat: Number(courierPos.lat.toFixed(6)),
+    lng: Number(courierPos.lng.toFixed(6)),
+  });
 }
 
 /**
- * Atomically confirms delivery, logs GPS & time, updates courier KPIs,
- * and creates SHOP CONNECT notifications for BOTH client and merchant.
+ * Confirms delivery directly in SHOP CONNECT's `orders/{orderId}` document
+ * and notifies both the client (`buyerId`) and merchant (`shopOwnerId`).
  */
 export async function confirmOrderDelivered(
   uid: string,
+  courierName: string,
   order: ShopOrder,
   courierPos: Coordinates,
-  distanceKm: number,
   note?: string
 ): Promise<void> {
   if (order.deliveryStatus === 'livree') return;
-  const orderPath = `orders/${order.orderId}`;
 
-  try {
-    const batch = writeBatch(db);
-    const cleanNote = clampString(note || order.notes || 'Remis en main propre au client.', 400);
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'orders', order.orderId), {
+    orderStatus: 'delivered',
+    courierId: uid,
+    courierName: clampString(courierName, 80),
+    updatedAt: serverTimestamp(),
+  });
 
-    batch.update(doc(db, 'orders', order.orderId), {
-      deliveryStatus: 'livree',
-      deliveredAt: serverTimestamp(),
-      deliveryLat: Number(courierPos.lat.toFixed(6)),
-      deliveryLng: Number(courierPos.lng.toFixed(6)),
-      notes: cleanNote,
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.update(doc(db, 'couriers', uid), {
-      deliveredCount: increment(1),
-      totalDistanceKm: increment(Number(Math.max(0.2, distanceKm).toFixed(2))),
-      totalEarningsFcfa: increment(order.deliveryFeeFcfa),
-      updatedAt: serverTimestamp(),
-    });
-
-    const eventId = makeId('evt_deliv');
-    batch.set(doc(db, 'deliveryEvents', eventId), {
-      eventId,
-      orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      type: 'delivered',
-      message: clampString(`Colis livré à ${order.customerName} (${order.productName})`, 300),
-      lat: Number(courierPos.lat.toFixed(6)),
-      lng: Number(courierPos.lng.toFixed(6)),
-      recipientTarget: 'client_et_commercant',
-      createdAt: serverTimestamp(),
-    });
-
-    const clientNotifId = makeId('ntf_cli');
-    batch.set(doc(db, 'notifications', clientNotifId), {
-      notifId: clientNotifId,
-      orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      recipientRole: 'client',
-      recipientName: clampString(order.customerName, 120),
-      title: clampString(`Commande ${order.orderNumber} livrée`, 140),
-      body: clampString(`Votre produit « ${order.productName} » a bien été livré. Merci d'utiliser Shop Connect !`, 320),
-      read: false,
-      createdAt: serverTimestamp(),
-    });
-
-    const merchNotifId = makeId('ntf_mrc');
+  if (order.shopOwnerId) {
+    const merchNotifId = makeId('notif');
     batch.set(doc(db, 'notifications', merchNotifId), {
-      notifId: merchNotifId,
+      id: merchNotifId,
+      recipientId: order.shopOwnerId,
+      senderId: uid,
       orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      recipientRole: 'commercant',
-      recipientName: clampString(order.merchantName, 120),
-      title: clampString(`Livraison confirmée — ${order.orderNumber}`, 140),
-      body: clampString(`Le livreur a remis le colis à ${order.customerName} (${order.customerNeighborhood}).`, 320),
+      title: `Livraison confirmée (${order.orderNumber})`,
+      body: clampString(
+        `${courierName} a livré le colis à ${order.customerName}.${note ? ` Note : ${note}` : ''}`,
+        300
+      ),
+      type: 'order',
+      linkTab: 'profil',
       read: false,
       createdAt: serverTimestamp(),
     });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, orderPath);
   }
+
+  if (order.buyerId) {
+    const buyerNotifId = makeId('notif');
+    batch.set(doc(db, 'notifications', buyerNotifId), {
+      id: buyerNotifId,
+      recipientId: order.buyerId,
+      senderId: uid,
+      orderId: order.orderId,
+      title: `Commande ${order.orderNumber} livrée`,
+      body: clampString(
+        `Votre commande « ${order.productName} » a bien été livrée. Merci d'avoir commandé sur SHOP CONNECT !`,
+        300
+      ),
+      type: 'order',
+      linkTab: 'profil',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+  clearLocalAbsentMeta(uid, order.orderId);
+
+  appendLocalEvent(uid, {
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    courierId: uid,
+    type: 'delivered',
+    message: `Colis livré à ${order.customerName} (${order.productName})`,
+    lat: Number(courierPos.lat.toFixed(6)),
+    lng: Number(courierPos.lng.toFixed(6)),
+  });
 }
 
 export async function markOrderAbsent(
   uid: string,
+  courierName: string,
   order: ShopOrder,
   courierPos: Coordinates,
   reason: string
 ): Promise<void> {
   if (order.deliveryStatus === 'livree') return;
-  const orderPath = `orders/${order.orderId}`;
+  const cleanReason = clampString(reason || 'Client injoignable lors du passage.', 300);
 
-  try {
-    const batch = writeBatch(db);
-    const cleanReason = clampString(reason || 'Client injoignable lors du passage.', 400);
+  saveLocalAbsentMeta(uid, order.orderId, cleanReason);
 
-    batch.update(doc(db, 'orders', order.orderId), {
-      deliveryStatus: 'absent',
-      deliveryLat: Number(courierPos.lat.toFixed(6)),
-      deliveryLng: Number(courierPos.lng.toFixed(6)),
-      notes: cleanReason,
-      updatedAt: serverTimestamp(),
-    });
+  appendLocalEvent(uid, {
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    courierId: uid,
+    type: 'absent',
+    message: `Client absent : ${order.customerName} — ${cleanReason}`,
+    lat: Number(courierPos.lat.toFixed(6)),
+    lng: Number(courierPos.lng.toFixed(6)),
+  });
 
-    batch.update(doc(db, 'couriers', uid), {
-      failedCount: increment(1),
-      updatedAt: serverTimestamp(),
-    });
-
-    const eventId = makeId('evt_abs');
-    batch.set(doc(db, 'deliveryEvents', eventId), {
-      eventId,
-      orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      type: 'absent',
-      message: clampString(`Client absent : ${order.customerName} — ${cleanReason}`, 300),
-      lat: Number(courierPos.lat.toFixed(6)),
-      lng: Number(courierPos.lng.toFixed(6)),
-      recipientTarget: 'client_et_commercant',
-      createdAt: serverTimestamp(),
-    });
-
-    const notifId = makeId('ntf_abs');
-    batch.set(doc(db, 'notifications', notifId), {
-      notifId,
-      orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      recipientRole: 'commercant',
-      recipientName: clampString(order.merchantName, 120),
-      title: clampString(`Tentative échouée — ${order.orderNumber}`, 140),
-      body: clampString(`Client ${order.customerName} absent. Motif : ${cleanReason}`, 320),
-      read: false,
-      createdAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, orderPath);
+  // Notify merchant in SHOP CONNECT
+  if (order.shopOwnerId) {
+    try {
+      const notifId = makeId('notif');
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientId: order.shopOwnerId,
+        senderId: uid,
+        orderId: order.orderId,
+        title: `Client absent (${order.orderNumber})`,
+        body: clampString(
+          `${courierName} signale ${order.customerName} absent. Motif : ${cleanReason}`,
+          300
+        ),
+        type: 'order',
+        linkTab: 'profil',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch {
+      // Keep local event even if notification rules reject
+    }
   }
 }
 
@@ -486,32 +563,21 @@ export async function rescheduleAbsentOrder(
   order: ShopOrder,
   courierPos: Coordinates
 ): Promise<void> {
-  if (order.deliveryStatus !== 'absent') return;
-  const orderPath = `orders/${order.orderId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'orders', order.orderId), {
-      deliveryStatus: 'en_attente',
-      notes: 'Reprogrammée pour une prochaine tournée.',
-      updatedAt: serverTimestamp(),
-    });
+  clearLocalAbsentMeta(uid, order.orderId);
+  appendLocalEvent(uid, {
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    courierId: uid,
+    type: 'rescheduled',
+    message: `Commande ${order.orderNumber} reprogrammée`,
+    lat: Number(courierPos.lat.toFixed(6)),
+    lng: Number(courierPos.lng.toFixed(6)),
+  });
+}
 
-    const eventId = makeId('evt_resched');
-    batch.set(doc(db, 'deliveryEvents', eventId), {
-      eventId,
-      orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      courierId: uid,
-      type: 'rescheduled',
-      message: clampString(`Commande ${order.orderNumber} reprogrammée`, 300),
-      lat: Number(courierPos.lat.toFixed(6)),
-      lng: Number(courierPos.lng.toFixed(6)),
-      recipientTarget: 'systeme',
-      createdAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, orderPath);
-  }
+/**
+ * Disabled on the shared live SHOP CONNECT database so we never pollute real merchant orders.
+ */
+export async function seedShopConnectOrders(): Promise<number> {
+  return 0;
 }

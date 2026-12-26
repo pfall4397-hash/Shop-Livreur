@@ -1,10 +1,10 @@
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
-  doc,
   limit,
   onSnapshot,
   query,
+  Timestamp,
   where,
 } from 'firebase/firestore';
 import {
@@ -27,8 +27,6 @@ import { SenegalMap } from './components/SenegalMap';
 import {
   auth,
   db,
-  handleFirestoreError,
-  OperationType,
   testFirestoreConnection,
 } from './lib/firebase';
 import {
@@ -37,7 +35,6 @@ import {
   markOrderAbsent,
   rescheduleAbsentOrder,
   scanOrderByToken,
-  seedShopConnectOrders,
   startOrderDelivery,
   updateCourierInfo,
   updateCourierLocation,
@@ -48,6 +45,11 @@ import {
   readOfflineQueue,
   removeOfflineAction,
 } from './lib/offlineQueue';
+import {
+  normalizeShopConnectOrder,
+  RawShopConnectOrder,
+  readLocalEvents,
+} from './lib/shopConnectAdapter';
 import {
   AppNotification,
   AppScreen,
@@ -77,7 +79,6 @@ function ShopLivreurApp() {
   const [offlineQueueCount, setOfflineQueueCount] = useState(
     () => readOfflineQueue().length
   );
-  const [seeding, setSeeding] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const lastSavedGpsRef = useRef<{ coords: Coordinates; ts: number } | null>(null);
@@ -86,7 +87,25 @@ function ShopLivreurApp() {
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3400);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
+  }, []);
+
+  const refreshLocalEvents = useCallback((courierUid: string) => {
+    const rawEvents = readLocalEvents(courierUid);
+    setEvents(
+      rawEvents.map((e) => ({
+        eventId: e.eventId,
+        orderId: e.orderId,
+        orderNumber: e.orderNumber,
+        courierId: e.courierId,
+        type: e.type,
+        message: e.message,
+        lat: e.lat,
+        lng: e.lng,
+        recipientTarget: 'client_et_commercant',
+        createdAt: Timestamp.fromDate(new Date(e.createdAtIso)),
+      }))
+    );
   }, []);
 
   // 1. Startup Firestore connection test + Auth state listener
@@ -102,6 +121,7 @@ function ShopLivreurApp() {
             lat: p.currentLat || DAKAR_DEFAULT.lat,
             lng: p.currentLng || DAKAR_DEFAULT.lng,
           });
+          refreshLocalEvents(nextUser.uid);
         } catch (err) {
           console.error(err);
         }
@@ -114,7 +134,7 @@ function ShopLivreurApp() {
       setAuthReady(true);
     });
     return unsubscribe;
-  }, []);
+  }, [refreshLocalEvents]);
 
   // 2. Network connectivity monitoring
   useEffect(() => {
@@ -134,78 +154,73 @@ function ShopLivreurApp() {
     };
   }, [showToast]);
 
-  // 3. Real-time Firestore subscriptions (strictly gated on authReady & uid, bounded with limit)
+  // 3. Real-time Firestore listeners directly on SHOP CONNECT collections
   const uid = user?.uid;
   useEffect(() => {
     if (!authReady || !uid) return;
 
-    const unsubProfile = onSnapshot(
-      doc(db, 'couriers', uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as CourierProfile);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.GET, `couriers/${uid}`)
-    );
-
+    // Shared SHOP CONNECT orders assigned to this courier (`courierId == uid`)
     const ordersQuery = query(
       collection(db, 'orders'),
-      where('assignedCourierId', '==', uid),
+      where('courierId', '==', uid),
       limit(60)
     );
     const unsubOrders = onSnapshot(
       ordersQuery,
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as ShopOrder);
+        const list = snap.docs.map((d) =>
+          normalizeShopConnectOrder(d.id, d.data() as RawShopConnectOrder, uid)
+        );
         setOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      (err) => {
+        console.error('Erreur lecture orders SHOP CONNECT:', err);
+      }
     );
 
-    const eventsQuery = query(
-      collection(db, 'deliveryEvents'),
-      where('courierId', '==', uid),
-      limit(40)
-    );
-    const unsubEvents = onSnapshot(
-      eventsQuery,
-      (snap) => {
-        const items = snap.docs.map((d) => d.data() as DeliveryEvent);
-        items.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
-        setEvents(items);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'deliveryEvents')
-    );
-
+    // Shared SHOP CONNECT notifications sent to this courier (`recipientId == uid`)
     const notifQuery = query(
       collection(db, 'notifications'),
-      where('courierId', '==', uid),
-      limit(40)
+      where('recipientId', '==', uid),
+      limit(30)
     );
     const unsubNotifs = onSnapshot(
       notifQuery,
       (snap) => {
-        const items = snap.docs.map((d) => d.data() as AppNotification);
+        const items: AppNotification[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            notifId: String(data.id || d.id),
+            orderId: String(data.orderId || ''),
+            orderNumber: String(data.orderId || '').slice(-6).toUpperCase(),
+            courierId: uid,
+            recipientRole: 'client',
+            recipientName: 'SHOP CONNECT',
+            title: String(data.title || 'Notification'),
+            body: String(data.body || ''),
+            read: Boolean(data.read),
+            createdAt: (data.createdAt as Timestamp) || Timestamp.now(),
+          };
+        });
         items.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
         setNotifications(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+      (err) => {
+        console.error('Erreur lecture notifications SHOP CONNECT:', err);
+      }
     );
 
     return () => {
-      unsubProfile();
       unsubOrders();
-      unsubEvents();
       unsubNotifs();
     };
   }, [authReady, uid]);
 
-  // 4. Geolocation watcher (respects Partage GPS toggle, debounced Firestore writes)
+  // 4. Geolocation watcher
   const gpsEnabled = profile?.gpsSharingEnabled ?? false;
   const saveCourierGpsThrottled = useCallback(
     (coords: Coordinates) => {
-      if (!uid || !gpsEnabled || !isOnline) return;
+      if (!uid || !gpsEnabled) return;
       const now = Date.now();
       const prev = lastSavedGpsRef.current;
       if (prev) {
@@ -213,9 +228,9 @@ function ShopLivreurApp() {
         if (now - prev.ts < 20000 && movedKm < 0.15) return;
       }
       lastSavedGpsRef.current = { coords, ts: now };
-      void updateCourierLocation(uid, coords).catch(() => {});
+      void updateCourierLocation(uid, coords);
     },
-    [uid, gpsEnabled, isOnline]
+    [uid, gpsEnabled]
   );
 
   const requestRealGps = useCallback(() => {
@@ -276,8 +291,21 @@ function ShopLivreurApp() {
     () => rankedOrders.filter((o) => o.deliveryStatus === 'absent').length,
     [rankedOrders]
   );
+  const totalEarningsFcfa = useMemo(
+    () =>
+      rankedOrders
+        .filter((o) => o.deliveryStatus === 'livree')
+        .reduce((sum, o) => sum + (o.deliveryFeeFcfa || 1500), 0),
+    [rankedOrders]
+  );
+  const totalDistanceKm = useMemo(
+    () =>
+      rankedOrders
+        .filter((o) => o.deliveryStatus === 'livree')
+        .reduce((sum, o) => sum + (o.distanceKmAtScan || o.distanceFromCourierKm || 0), 0),
+    [rankedOrders]
+  );
 
-  // Selected order falls back cleanly to closest pending order
   const selectedOrder = useMemo<RankedOrder | null>(() => {
     if (selectedOrderId) {
       const found = rankedOrders.find((o) => o.orderId === selectedOrderId);
@@ -302,6 +330,7 @@ function ShopLivreurApp() {
   }, [selectedOrder, pendingOrders]);
 
   // 6. Sync offline queue when online
+  const courierName = profile?.fullName || 'Livreur Shop Connect';
   const syncOfflineQueue = useCallback(async () => {
     if (!uid || !isOnline) return;
     const queue = readOfflineQueue();
@@ -313,6 +342,7 @@ function ShopLivreurApp() {
         if (item.type === 'scan') {
           await scanOrderByToken(
             uid,
+            courierName,
             item.orderIdOrToken,
             { lat: item.lat, lng: item.lng },
             orders
@@ -324,9 +354,9 @@ function ShopLivreurApp() {
           if (ord) {
             await confirmOrderDelivered(
               uid,
+              courierName,
               ord,
               { lat: item.lat, lng: item.lng },
-              item.distanceKm || 1,
               item.note
             );
             removeOfflineAction(item.id);
@@ -337,6 +367,7 @@ function ShopLivreurApp() {
           if (ord) {
             await markOrderAbsent(
               uid,
+              courierName,
               ord,
               { lat: item.lat, lng: item.lng },
               item.note || 'Client absent'
@@ -350,16 +381,17 @@ function ShopLivreurApp() {
       }
     }
     setOfflineQueueCount(readOfflineQueue().length);
+    refreshLocalEvents(uid);
     if (synced > 0) {
       showToast(`${synced} action(s) hors ligne synchronisée(s) avec SHOP CONNECT.`);
     }
-  }, [uid, isOnline, orders, showToast]);
+  }, [uid, courierName, isOnline, orders, showToast, refreshLocalEvents]);
 
   useEffect(() => {
-    if (isOnline && uid && offlineQueueCount > 0 && orders.length > 0) {
+    if (isOnline && uid && offlineQueueCount > 0) {
       void syncOfflineQueue();
     }
-  }, [isOnline, uid, offlineQueueCount, orders.length, syncOfflineQueue]);
+  }, [isOnline, uid, offlineQueueCount, syncOfflineQueue]);
 
   // ---- Handlers ----
   const handleScanCode = async (rawValue: string) => {
@@ -380,26 +412,18 @@ function ShopLivreurApp() {
       };
     }
 
-    const result = await scanOrderByToken(uid, rawValue, courierPos, orders);
+    const result = await scanOrderByToken(uid, courierName, rawValue, courierPos, orders);
+    refreshLocalEvents(uid);
     if (result.status === 'added' && result.order) {
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.orderId === result.order!.orderId);
+        return exists
+          ? prev.map((o) => (o.orderId === result.order!.orderId ? result.order! : o))
+          : [result.order!, ...prev];
+      });
       setSelectedOrderId(result.order.orderId);
     }
     return result;
-  };
-
-  const handleSeedDemo = async () => {
-    if (!uid) return;
-    setSeeding(true);
-    try {
-      const added = await seedShopConnectOrders(uid);
-      if (added > 0) {
-        showToast(`${added} commandes SHOP CONNECT ajoutées (Dakar & Thiès).`);
-      } else {
-        showToast('Les commandes de démonstration sont déjà chargées.');
-      }
-    } finally {
-      setSeeding(false);
-    }
   };
 
   const handleStartTour = async () => {
@@ -408,8 +432,9 @@ function ShopLivreurApp() {
     setSelectedOrderId(first.orderId);
     setScreen('detail');
     if (isOnline && first.deliveryStatus !== 'en_cours') {
-      await startOrderDelivery(uid, first, courierPos);
+      await startOrderDelivery(uid, courierName, first, courierPos);
     }
+    refreshLocalEvents(uid);
     showToast(`Tournée lancée — 1er arrêt : ${first.customerName}.`);
   };
 
@@ -429,15 +454,19 @@ function ShopLivreurApp() {
       return;
     }
 
-    await confirmOrderDelivered(uid, order, courierPos, order.distanceFromCourierKm, note);
-    showToast(`Livraison ${order.orderNumber} confirmée — client & commerçant notifiés.`);
+    try {
+      await confirmOrderDelivered(uid, courierName, order, courierPos, note);
+      refreshLocalEvents(uid);
+      showToast(`Livraison ${order.orderNumber} confirmée — client & commerçant notifiés.`);
 
-    // Auto-advance to the next closest pending order
-    const remaining = pendingOrders.filter((o) => o.orderId !== order.orderId);
-    if (remaining.length > 0) {
-      setSelectedOrderId(remaining[0].orderId);
-    } else {
-      setScreen('orders');
+      const remaining = pendingOrders.filter((o) => o.orderId !== order.orderId);
+      if (remaining.length > 0) {
+        setSelectedOrderId(remaining[0].orderId);
+      } else {
+        setScreen('orders');
+      }
+    } catch {
+      showToast('Permission refusée sur SHOP CONNECT — vérifiez que cette commande vous est bien attribuée.');
     }
   };
 
@@ -456,7 +485,13 @@ function ShopLivreurApp() {
       return;
     }
 
-    await markOrderAbsent(uid, order, courierPos, reason);
+    await markOrderAbsent(uid, courierName, order, courierPos, reason);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.orderId === order.orderId ? { ...o, deliveryStatus: 'absent', notes: reason } : o
+      )
+    );
+    refreshLocalEvents(uid);
     showToast(`Client absent signalé pour ${order.orderNumber}.`);
 
     const remaining = pendingOrders.filter((o) => o.orderId !== order.orderId);
@@ -470,6 +505,12 @@ function ShopLivreurApp() {
   const handleReschedule = async (order: RankedOrder) => {
     if (!uid) return;
     await rescheduleAbsentOrder(uid, order, courierPos);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.orderId === order.orderId ? { ...o, deliveryStatus: 'en_attente' } : o
+      )
+    );
+    refreshLocalEvents(uid);
     showToast(`Commande ${order.orderNumber} reprogrammée.`);
   };
 
@@ -480,7 +521,8 @@ function ShopLivreurApp() {
     }
     setSelectedOrderId(nextPendingOrder.orderId);
     if (uid && isOnline && nextPendingOrder.deliveryStatus !== 'en_cours') {
-      await startOrderDelivery(uid, nextPendingOrder, courierPos);
+      await startOrderDelivery(uid, courierName, nextPendingOrder, courierPos);
+      refreshLocalEvents(uid);
     }
   };
 
@@ -493,13 +535,14 @@ function ShopLivreurApp() {
   }) => {
     if (!uid) return;
     await updateCourierInfo(uid, updates);
+    setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
     showToast('Profil mis à jour.');
   };
 
   const handleSimulatePosition = (coords: Coordinates, label: string) => {
     setCourierPos(coords);
-    if (uid && profile?.gpsSharingEnabled && isOnline) {
-      void updateCourierLocation(uid, coords).catch(() => {});
+    if (uid && profile?.gpsSharingEnabled) {
+      void updateCourierLocation(uid, coords);
     }
     showToast(`Position simulée : ${label} (ordre GPS recalculé).`);
   };
@@ -518,6 +561,14 @@ function ShopLivreurApp() {
     return <AuthGate />;
   }
 
+  const enrichedProfile: CourierProfile = {
+    ...profile,
+    deliveredCount,
+    failedCount: absentCount,
+    totalDistanceKm,
+    totalEarningsFcfa,
+  };
+
   const navItems: Array<{ id: AppScreen; label: string; icon: typeof QrCode; badge?: number }> = [
     { id: 'scanner', label: 'Scan', icon: QrCode },
     { id: 'orders', label: 'Commandes', icon: ListChecks, badge: pendingOrders.length },
@@ -529,7 +580,7 @@ function ShopLivreurApp() {
     if (screen === 'scanner') {
       return (
         <ScannerScreen
-          profile={profile}
+          profile={enrichedProfile}
           orders={orders}
           pendingCount={pendingOrders.length}
           offlineQueueCount={offlineQueueCount}
@@ -537,8 +588,8 @@ function ShopLivreurApp() {
           onScanCode={handleScanCode}
           onOpenProfile={() => setScreen('profile')}
           onOpenOrders={() => setScreen('orders')}
-          onSeedDemoOrders={handleSeedDemo}
-          seeding={seeding}
+          onSeedDemoOrders={async () => {}}
+          seeding={false}
         />
       );
     }
@@ -582,7 +633,7 @@ function ShopLivreurApp() {
     if (screen === 'profile') {
       return (
         <ProfileScreen
-          profile={profile}
+          profile={enrichedProfile}
           deliveredCount={deliveredCount}
           pendingCount={pendingOrders.length}
           absentCount={absentCount}
@@ -590,16 +641,15 @@ function ShopLivreurApp() {
           notifications={notifications}
           offlineQueueCount={offlineQueueCount}
           isOnline={isOnline}
-          seeding={seeding}
+          seeding={false}
           onSaveProfile={handleSaveProfile}
-          onSeedDemoOrders={handleSeedDemo}
+          onSeedDemoOrders={async () => {}}
           onSyncOffline={syncOfflineQueue}
           onSignOut={() => signOut(auth)}
         />
       );
     }
 
-    // On mobile, 'map' fills the main area; on desktop the persistent right panel handles it
     return (
       <div className="h-[calc(100vh-4rem)] lg:h-full">
         <SenegalMap
@@ -724,7 +774,7 @@ function ShopLivreurApp() {
         />
       </section>
 
-      {/* Mobile Fixed Bottom Navigation Bar (wireframe 3-4 thumb icons) */}
+      {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 h-16 pb-safe"
         aria-label="Navigation principale"

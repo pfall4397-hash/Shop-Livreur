@@ -1,7 +1,7 @@
 import {
   Bell,
   Check,
-  Database,
+  Copy,
   History,
   Loader2,
   LogOut,
@@ -71,6 +71,7 @@ export function ProfileScreen({
   const [gpsSharingEnabled, setGpsSharingEnabled] = useState(profile.gpsSharingEnabled);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
   const [sectionTab, setSectionTab] = useState<'profil' | 'historique' | 'notifications'>('profil');
 
   useEffect(() => {
@@ -133,6 +134,28 @@ export function ProfileScreen({
           <p className="text-xs text-slate-500 mt-0.5">
             {profile.city} · {profile.email}
           </p>
+
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(profile.uid);
+                setCopiedUid(true);
+                setTimeout(() => setCopiedUid(false), 2000);
+              } catch {
+                // Ignore clipboard errors
+              }
+            }}
+            className="mt-3 h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs text-slate-700 font-mono flex items-center gap-2 max-w-full cursor-pointer transition-colors"
+            title="Copier votre identifiant livreur pour SHOP CONNECT"
+          >
+            <span className="truncate">ID : {profile.uid}</span>
+            {copiedUid ? (
+              <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            )}
+          </button>
 
           {/* 3 Rounded Stat Badges directly mirroring wireframe `○ ○ ○` */}
           <div className="grid grid-cols-3 gap-3 w-full mt-6">
@@ -348,26 +371,12 @@ export function ProfileScreen({
               </span>
             </button>
 
-            <div className="pt-4 border-t border-slate-100 grid sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={onSeedDemoOrders}
-                className="h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {seeding ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Database className="w-4 h-4 text-teal-700" />
-                )}
-                <span>Charger démo Shop Connect</span>
-              </button>
-
+            <div className="pt-4 border-t border-slate-100">
               <button
                 type="button"
                 disabled={!isOnline || offlineQueueCount === 0}
                 onClick={onSyncOffline}
-                className="h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4 text-slate-600" />
                 <span>Sync hors-ligne ({offlineQueueCount})</span>

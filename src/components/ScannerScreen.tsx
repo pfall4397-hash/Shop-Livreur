@@ -3,8 +3,9 @@ import {
   ArrowRight,
   Camera,
   CameraOff,
+  Check,
   CheckCircle2,
-  Database,
+  Copy,
   ImageUp,
   Loader2,
   Printer,
@@ -73,6 +74,7 @@ export function ScannerScreen({
   const [startingCamera, setStartingCamera] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [showQrSheet, setShowQrSheet] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{
     status: 'added' | 'duplicate' | 'already_delivered' | 'not_found' | 'queued';
@@ -168,12 +170,14 @@ export function ScannerScreen({
       const map: Record<string, string> = {};
       for (const order of orders) {
         try {
-          // Only store the opaque token — never personal client PII inside a QR code!
-          map[order.orderId] = await QRCode.toDataURL(`SHOPCONNECT:${order.qrToken}`, {
-            width: 240,
-            margin: 1,
-            color: { dark: '#0F172A', light: '#FFFFFF' },
-          });
+          map[order.orderId] = await QRCode.toDataURL(
+            `https://pfall4397-hash.github.io/CHOP-CONNECT/#order-${encodeURIComponent(order.orderId)}`,
+            {
+              width: 240,
+              margin: 1,
+              color: { dark: '#0F172A', light: '#FFFFFF' },
+            }
+          );
         } catch {
           // Skip failed QR preview
         }
@@ -386,27 +390,36 @@ export function ScannerScreen({
           </div>
         )}
 
-        {/* Quick Actions: Empty state seed OR Printable QR Codes for Shop Connect testing */}
+        {/* Quick Actions: Connected SHOP CONNECT UID OR Printable QR Codes */}
         {orders.length === 0 ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-6 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-700 mx-auto flex items-center justify-center mb-3">
-              <Database className="w-6 h-6" />
-            </div>
             <h2 className="text-base font-bold text-slate-900 mb-1">
-              Aucune commande attribuée
+              Connecté à SHOP CONNECT
             </h2>
-            <p className="text-xs text-slate-600 max-w-sm mx-auto mb-5 leading-relaxed">
-              Chargez 6 commandes SHOP CONNECT de démonstration à Dakar et Thiès avec leurs QR codes sécurisés pour tester le scan et le tri GPS immédiatement.
+            <p className="text-xs text-slate-600 max-w-sm mx-auto mb-4 leading-relaxed">
+              Scannez le QR code d&apos;une commande ou transmettez votre identifiant livreur au commerçant pour qu&apos;il vous attribue vos colis.
             </p>
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={onSeedDemoOrders}
-              className="h-12 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {seeding && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>Charger les commandes démo</span>
-            </button>
+            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-2xl p-2 pl-3.5 max-w-sm mx-auto">
+              <span className="font-mono text-xs text-slate-700 truncate flex-1 text-left">
+                {profile.uid}
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(profile.uid);
+                    setCopiedUid(true);
+                    setTimeout(() => setCopiedUid(false), 2000);
+                  } catch {
+                    // Ignore clipboard fallback
+                  }
+                }}
+                className="h-9 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedUid ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedUid ? 'Copié' : 'Copier UID'}</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid sm:grid-cols-2 gap-3">

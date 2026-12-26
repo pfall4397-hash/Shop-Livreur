@@ -65,6 +65,9 @@ export interface ShopOrder {
   deliveryLat?: number;
   deliveryLng?: number;
   updatedAt: Timestamp;
+  buyerId?: string;
+  shopOwnerId?: string;
+  courierName?: string;
 }
 
 export interface DeliveryEvent {
