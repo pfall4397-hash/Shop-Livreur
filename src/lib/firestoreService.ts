@@ -1,6 +1,7 @@
 import { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -573,6 +574,72 @@ export async function rescheduleAbsentOrder(
     lat: Number(courierPos.lat.toFixed(6)),
     lng: Number(courierPos.lng.toFixed(6)),
   });
+}
+
+const DISMISSED_NOTIFS_PREFIX = 'shop_livreur_dismissed_notifs_v1_';
+
+export function readDismissedNotificationIds(uid: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`${DISMISSED_NOTIFS_PREFIX}${uid}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function addDismissedNotificationIds(uid: string, ids: string[]): void {
+  if (ids.length === 0) return;
+  try {
+    const existing = readDismissedNotificationIds(uid);
+    ids.forEach((id) => existing.add(id));
+    // Cap local cache cleanly to keep storage lightweight
+    const bounded = Array.from(existing).slice(-300);
+    localStorage.setItem(`${DISMISSED_NOTIFS_PREFIX}${uid}`, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Deletes a courier notification from Firestore (if allowed by SHOP CONNECT rules)
+ * and always records it locally so it stays removed immediately on this device.
+ */
+export async function deleteCourierNotification(uid: string, notifId: string): Promise<void> {
+  if (!notifId || !VALID_ID_RE.test(notifId)) {
+    if (notifId) addDismissedNotificationIds(uid, [notifId]);
+    return;
+  }
+  addDismissedNotificationIds(uid, [notifId]);
+  try {
+    await deleteDoc(doc(db, 'notifications', notifId));
+  } catch {
+    // Shared SHOP CONNECT rules may restrict hard deletes; local dismissal keeps it hidden
+  }
+}
+
+/**
+ * Deletes all visible notifications for the current courier.
+ */
+export async function deleteAllCourierNotifications(
+  uid: string,
+  notifIds: string[]
+): Promise<void> {
+  if (notifIds.length === 0) return;
+  addDismissedNotificationIds(uid, notifIds);
+
+  const validIds = notifIds.filter((id) => VALID_ID_RE.test(id)).slice(0, 450);
+  if (validIds.length === 0) return;
+
+  try {
+    const batch = writeBatch(db);
+    validIds.forEach((id) => {
+      batch.delete(doc(db, 'notifications', id));
+    });
+    await batch.commit();
+  } catch {
+    // Keep local dismissal if shared DB rules reject batch delete
+  }
 }
 
 /**

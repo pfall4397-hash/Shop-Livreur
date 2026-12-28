@@ -7,7 +7,7 @@ import {
   Shirt,
   Sparkles,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface ProductVisualProps {
   category: string;
@@ -23,6 +23,10 @@ export function ProductVisual({
   size = 'lg',
 }: ProductVisualProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoUrl]);
 
   const normalized = category.toLowerCase();
   let Icon = Package;
@@ -54,6 +58,8 @@ export function ProductVisual({
         src={photoUrl}
         alt={productName}
         referrerPolicy="no-referrer"
+        loading="lazy"
+        decoding="async"
         onError={() => setImgFailed(true)}
         className={
           size === 'sm'
@@ -103,6 +109,10 @@ export function AvatarCircle({
 }: AvatarCircleProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoUrl]);
+
   const initials = name
     .split(/\s+/)
     .filter(Boolean)
@@ -130,6 +140,8 @@ export function AvatarCircle({
         src={photoUrl}
         alt={name}
         referrerPolicy="no-referrer"
+        loading="lazy"
+        decoding="async"
         onError={() => setImgFailed(true)}
         className={`${sizeClass} rounded-full object-cover border-2 border-white shadow-xs shrink-0`}
       />

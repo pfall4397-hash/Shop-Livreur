@@ -8,6 +8,7 @@ import {
   MapPin,
   Navigation,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -35,6 +36,15 @@ interface SenegalMapProps {
   onRequestRealGps: () => void;
   onSimulatePosition: (coords: Coordinates, label: string) => void;
   compactHeader?: boolean;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 const SIM_SPOTS: Array<{ label: string; lat: number; lng: number }> = [
@@ -71,6 +81,7 @@ export function SenegalMap({
   const lastRouteOriginRef = useRef<Coordinates | null>(null);
   const lastRouteOrderIdRef = useRef<string | null>(null);
   const lastRouteFetchTsRef = useRef<number>(0);
+  const lastHandledRefreshKeyRef = useRef<number>(0);
   const currentPolylineRef = useRef<Array<[number, number]>>([]);
   const followModeRef = useRef<boolean>(false);
   const onSelectOrderRef = useRef(onSelectOrder);
@@ -84,7 +95,12 @@ export function SenegalMap({
   } | null>(null);
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [showSimMenu, setShowSimMenu] = useState(false);
+  const [sheetCollapsed, setSheetCollapsed] = useState(false);
   const [routeRefreshKey, setRouteRefreshKey] = useState(0);
+
+  useEffect(() => {
+    setSheetCollapsed(false);
+  }, [activeOrder?.orderId]);
 
   // Keep follow ref synced with state
   useEffect(() => {
@@ -189,6 +205,11 @@ export function SenegalMap({
       }
     });
 
+    // Close simulation popover when tapping anywhere on the map
+    map.on('click', () => {
+      setShowSimMenu(false);
+    });
+
     mapRef.current = map;
 
     // ResizeObserver keeps tiles razor sharp when resizing or toggling split view
@@ -243,10 +264,17 @@ export function SenegalMap({
 
     layer.clearLayers();
 
+    let activeRankCounter = 0;
     rankedOrders.forEach((order) => {
+      if (!Number.isFinite(order.customerLat) || !Number.isFinite(order.customerLng)) {
+        return;
+      }
       const isActive = activeOrder?.orderId === order.orderId;
       const isDone = order.deliveryStatus === 'livree';
       const isAbsent = order.deliveryStatus === 'absent';
+      if (!isDone && !isAbsent) {
+        activeRankCounter += 1;
+      }
 
       const bg = isDone
         ? '#059669'
@@ -256,7 +284,7 @@ export function SenegalMap({
         ? '#0F766E'
         : '#334155';
       const size = isActive ? 36 : 28;
-      const text = isDone ? '✓' : String(order.rank);
+      const text = isDone ? '✓' : isAbsent ? '!' : String(activeRankCounter);
 
       const orderIcon = L.divIcon({
         className: 'shop-livreur-order-pin',
@@ -278,10 +306,10 @@ export function SenegalMap({
         zIndexOffset: isActive ? 800 : 200,
       }).bindPopup(
         `<div style="min-width:170px">
-          <div style="font-size:11px;font-weight:700;color:${bg};font-family:'JetBrains Mono',monospace">${order.orderNumber}</div>
-          <div style="font-weight:700;color:#0F172A;font-size:13px;margin-top:2px">${order.customerName}</div>
-          <div style="font-size:11px;color:#475569;margin-top:2px">${order.customerNeighborhood}, ${order.customerCity}</div>
-          <div style="font-size:11px;color:#0F172A;margin-top:4px;font-weight:600">${order.productName}</div>
+          <div style="font-size:11px;font-weight:700;color:${bg};font-family:'JetBrains Mono',monospace">${escapeHtml(order.orderNumber)}</div>
+          <div style="font-weight:700;color:#0F172A;font-size:13px;margin-top:2px">${escapeHtml(order.customerName)}</div>
+          <div style="font-size:11px;color:#475569;margin-top:2px">${escapeHtml(order.customerNeighborhood)}, ${escapeHtml(order.customerCity)}</div>
+          <div style="font-size:11px;color:#0F172A;margin-top:4px;font-weight:600">${escapeHtml(order.productName)}</div>
         </div>`
       );
 
@@ -299,7 +327,11 @@ export function SenegalMap({
     const map = mapRef.current;
     if (!routeLayer || !map) return;
 
-    if (!activeOrder) {
+    if (
+      !activeOrder ||
+      !Number.isFinite(activeOrder.customerLat) ||
+      !Number.isFinite(activeOrder.customerLng)
+    ) {
       routeLayer.clearLayers();
       currentPolylineRef.current = [];
       lastRouteOrderIdRef.current = null;
@@ -309,7 +341,7 @@ export function SenegalMap({
     }
 
     const orderChanged = lastRouteOrderIdRef.current !== activeOrder.orderId;
-    const manualRefresh = routeRefreshKey > 0 && !orderChanged;
+    const manualRefresh = routeRefreshKey > lastHandledRefreshKeyRef.current;
     const now = Date.now();
     const movedSinceLastRouteMeters = lastRouteOriginRef.current
       ? haversineKm(lastRouteOriginRef.current, courierPos) * 1000
@@ -329,6 +361,10 @@ export function SenegalMap({
       return;
     }
 
+    if (manualRefresh) {
+      lastHandledRefreshKeyRef.current = routeRefreshKey;
+    }
+
     let cancelled = false;
     const run = async () => {
       setLoadingRoute(true);
@@ -336,51 +372,58 @@ export function SenegalMap({
       lastRouteOriginRef.current = courierPos;
       lastRouteOrderIdRef.current = activeOrder.orderId;
 
-      const res = await fetchRoadRoute(
-        courierPos,
-        { lat: activeOrder.customerLat, lng: activeOrder.customerLng },
-        vehicleType
-      );
-      if (cancelled) return;
+      try {
+        const res = await fetchRoadRoute(
+          courierPos,
+          { lat: activeOrder.customerLat, lng: activeOrder.customerLng },
+          vehicleType
+        );
+        if (cancelled) return;
 
-      routeLayer.clearLayers();
-      currentPolylineRef.current = res.polyline;
+        routeLayer.clearLayers();
+        currentPolylineRef.current = res.polyline;
 
-      L.polyline(res.polyline, {
-        color: '#FFFFFF',
-        weight: 8,
-        opacity: 0.9,
-        lineJoin: 'round',
-        lineCap: 'round',
-      }).addTo(routeLayer);
+        L.polyline(res.polyline, {
+          color: '#FFFFFF',
+          weight: 8,
+          opacity: 0.9,
+          lineJoin: 'round',
+          lineCap: 'round',
+        }).addTo(routeLayer);
 
-      const line = L.polyline(res.polyline, {
-        color: '#0F766E',
-        weight: 5,
-        opacity: 0.95,
-        dashArray: res.isLiveOsrm ? undefined : '8 10',
-        lineJoin: 'round',
-        lineCap: 'round',
-      }).addTo(routeLayer);
+        const line = L.polyline(res.polyline, {
+          color: '#0F766E',
+          weight: 5,
+          opacity: 0.95,
+          dashArray: res.isLiveOsrm ? undefined : '8 10',
+          lineJoin: 'round',
+          lineCap: 'round',
+        }).addTo(routeLayer);
 
-      setRouteInfo({
-        distanceKm: res.distanceKm,
-        durationMin: res.durationMin,
-        isLiveOsrm: res.isLiveOsrm,
-      });
-      setLoadingRoute(false);
+        setRouteInfo({
+          distanceKm: res.distanceKm,
+          durationMin: res.durationMin,
+          isLiveOsrm: res.isLiveOsrm,
+        });
 
-      // Fit full itinerary ONLY when selecting a new stop (or manual refresh when not actively following)
-      if ((orderChanged || manualRefresh) && !followModeRef.current) {
-        const bounds = line.getBounds();
-        if (bounds.isValid()) {
-          map.fitBounds(bounds, {
-            paddingTopLeft: [48, 86],
-            paddingBottomRight: [48, 190],
-            maxZoom: 15,
-            animate: true,
-            duration: 0.45,
-          });
+        // Fit full itinerary ONLY when selecting a new stop (or manual refresh when not actively following)
+        if ((orderChanged || manualRefresh) && !followModeRef.current) {
+          const bounds = line.getBounds();
+          if (bounds.isValid()) {
+            map.fitBounds(bounds, {
+              paddingTopLeft: [48, 86],
+              paddingBottomRight: [48, 190],
+              maxZoom: 15,
+              animate: true,
+              duration: 0.45,
+            });
+          }
+        }
+      } catch {
+        // Keep last drawn route smoothly on transient network errors
+      } finally {
+        if (!cancelled) {
+          setLoadingRoute(false);
         }
       }
     };
@@ -428,7 +471,7 @@ export function SenegalMap({
 
       {/* Top Overlay: Quick Senegal Region Switcher */}
       <div
-        className={`absolute top-3 left-3 right-14 z-[400] flex items-center gap-1.5 overflow-x-auto pb-1 ${
+        className={`absolute top-3 left-3 right-14 z-[400] flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll pb-1 ${
           compactHeader ? '' : 'sm:top-4 sm:left-4'
         }`}
       >
@@ -516,88 +559,132 @@ export function SenegalMap({
         </div>
       )}
 
-      {/* Bottom Floating Navigation Sheet for Active Client */}
-      {activeOrder && (
-        <div className="absolute left-3 right-3 bottom-20 lg:bottom-4 z-[400] max-w-xl mx-auto">
-          <div className="bg-white/97 backdrop-blur-md rounded-3xl border border-slate-200 shadow-lg p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs text-teal-800 font-semibold">
-                  <span className="font-mono">{activeOrder.orderNumber}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>Arrêt #{activeOrder.rank}</span>
-                  {routeInfo && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-slate-500">
-                        {routeInfo.isLiveOsrm ? 'Itinéraire routier' : 'Distance estimée'}
-                      </span>
-                    </>
+      {/* Bottom Floating Navigation Sheet for Active Client (dismissible for full map view) */}
+      {activeOrder ? (
+        sheetCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setSheetCollapsed(false)}
+            className="absolute left-1/2 -translate-x-1/2 bottom-20 lg:bottom-4 z-[400] h-10 px-4 rounded-full bg-slate-900/95 hover:bg-slate-800 text-white text-xs font-semibold shadow-lg flex items-center gap-2 cursor-pointer transition-all"
+          >
+            <Navigation className="w-3.5 h-3.5 text-teal-400" />
+            <span>
+              {activeOrder.customerName}
+              {routeInfo ? ` · ${formatDistance(routeInfo.distanceKm)}` : ''}
+            </span>
+          </button>
+        ) : (
+          <div className="absolute left-3 right-3 bottom-20 lg:bottom-4 z-[400] max-w-xl mx-auto sheet-enter">
+            <div className="bg-white/97 backdrop-blur-md rounded-3xl border border-slate-200 shadow-lg p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs text-teal-800 font-semibold">
+                    <span className="font-mono">{activeOrder.orderNumber}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Arrêt #{activeOrder.rank}</span>
+                    {routeInfo && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-500">
+                          {routeInfo.isLiveOsrm ? 'Itinéraire routier' : 'Distance estimée'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-base font-extrabold text-slate-900 truncate mt-0.5">
+                    {activeOrder.customerName}
+                  </div>
+                  <div className="text-xs text-slate-600 truncate">
+                    {activeOrder.customerNeighborhood}, {activeOrder.customerCity}
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2 shrink-0">
+                  <div className="text-right">
+                    {loadingRoute ? (
+                      <Loader2 className="w-5 h-5 animate-spin text-teal-700 ml-auto" />
+                    ) : routeInfo ? (
+                      <>
+                        <div className="text-lg font-extrabold font-mono text-teal-800 tabular-nums leading-none">
+                          {formatDistance(routeInfo.distanceKm)}
+                        </div>
+                        <div className="text-xs text-slate-600 font-mono tabular-nums mt-1 flex items-center justify-end gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>{routeInfo.durationMin} min</span>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSheetCollapsed(true)}
+                    className="w-8 h-8 -mt-1 -mr-1 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                    title="Masquer la fiche pour voir la carte"
+                    aria-label="Masquer la fiche"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+                <a
+                  href={buildExternalGpsUrl(
+                    activeOrder.customerLat,
+                    activeOrder.customerLng,
+                    activeOrder.customerAddress
                   )}
-                </div>
-                <div className="text-base font-extrabold text-slate-900 truncate mt-0.5">
-                  {activeOrder.customerName}
-                </div>
-                <div className="text-xs text-slate-600 truncate">
-                  {activeOrder.customerNeighborhood}, {activeOrder.customerCity}
-                </div>
-              </div>
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-11 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Navigation className="w-4 h-4" />
+                  <span>Guider GPS</span>
+                  <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                </a>
 
-              <div className="text-right shrink-0">
-                {loadingRoute ? (
-                  <Loader2 className="w-5 h-5 animate-spin text-teal-700 ml-auto" />
-                ) : routeInfo ? (
-                  <>
-                    <div className="text-lg font-extrabold font-mono text-teal-800 tabular-nums leading-none">
-                      {formatDistance(routeInfo.distanceKm)}
-                    </div>
-                    <div className="text-xs text-slate-600 font-mono tabular-nums mt-1 flex items-center justify-end gap-1">
-                      <Clock className="w-3 h-3" />
-                      <span>{routeInfo.durationMin} min</span>
-                    </div>
-                  </>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="mt-3.5 grid grid-cols-2 gap-2.5">
-              <a
-                href={buildExternalGpsUrl(
-                  activeOrder.customerLat,
-                  activeOrder.customerLng,
-                  activeOrder.customerAddress
+                {nextOrder ? (
+                  <button
+                    type="button"
+                    onClick={onNextClient}
+                    className="h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <span>Suivant</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSelectOrder(activeOrder.orderId)}
+                    className="h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <span>Détails colis</span>
+                  </button>
                 )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-11 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Navigation className="w-4 h-4" />
-                <span>Guider GPS</span>
-                <ExternalLink className="w-3.5 h-3.5 opacity-80" />
-              </a>
-
-              {nextOrder ? (
-                <button
-                  type="button"
-                  onClick={onNextClient}
-                  className="h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <span>Suivant</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onSelectOrder(activeOrder.orderId)}
-                  className="h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <span>Détails colis</span>
-                </button>
-              )}
+              </div>
             </div>
           </div>
+        )
+      ) : !sheetCollapsed ? (
+        <div className="absolute left-3 right-3 bottom-20 lg:bottom-4 z-[400] max-w-sm mx-auto sheet-enter">
+          <div className="bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200 shadow-md pl-4 pr-2.5 py-3 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900">Aucun itinéraire actif</div>
+              <div className="text-[11px] text-slate-600 mt-0.5">
+                Scannez un QR code pour afficher la route et le temps de trajet.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSheetCollapsed(true)}
+              className="w-8 h-8 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label="Fermer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

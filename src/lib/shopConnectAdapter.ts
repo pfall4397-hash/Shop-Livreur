@@ -217,12 +217,19 @@ export function normalizeShopConnectOrder(
     raw.customerNeighborhood ||
     (address.includes(',') ? address.split(',')[0].trim().slice(0, 40) : city);
 
+  const rawLat = raw.deliveryLat ?? raw.customerLat;
+  const rawLng = raw.deliveryLng ?? raw.customerLng;
   const hasExplicitLatLng =
-    typeof (raw.deliveryLat ?? raw.customerLat) === 'number' &&
-    typeof (raw.deliveryLng ?? raw.customerLng) === 'number';
+    typeof rawLat === 'number' &&
+    typeof rawLng === 'number' &&
+    Number.isFinite(rawLat) &&
+    Number.isFinite(rawLng) &&
+    Math.abs(rawLat) <= 90 &&
+    Math.abs(rawLng) <= 180 &&
+    !(rawLat === 0 && rawLng === 0);
   const fallback = resolveFallbackCoords(address, city);
-  const lat = hasExplicitLatLng ? Number(raw.deliveryLat ?? raw.customerLat) : fallback.lat;
-  const lng = hasExplicitLatLng ? Number(raw.deliveryLng ?? raw.customerLng) : fallback.lng;
+  const lat = hasExplicitLatLng ? Number(rawLat) : fallback.lat;
+  const lng = hasExplicitLatLng ? Number(rawLng) : fallback.lng;
 
   const shortSuffix = orderId.slice(-6).toUpperCase();
   const orderNumber = raw.orderNumber || `SC-${shortSuffix}`;

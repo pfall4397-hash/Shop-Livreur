@@ -1,5 +1,8 @@
 import {
+  ArrowLeft,
   Bell,
+  Bike,
+  Car,
   Check,
   Copy,
   History,
@@ -8,9 +11,10 @@ import {
   MapPin,
   RefreshCw,
   Save,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { formatDistance, formatFcfa, SENEGAL_CITIES } from '../lib/geo';
+import { formatDistance, formatFcfa, safeFormatTimeFr, SENEGAL_CITIES } from '../lib/geo';
 import {
   AppNotification,
   CourierProfile,
@@ -28,7 +32,7 @@ interface ProfileScreenProps {
   notifications: AppNotification[];
   offlineQueueCount: number;
   isOnline: boolean;
-  seeding: boolean;
+  onBack: () => void;
   onSaveProfile: (updates: {
     fullName: string;
     phone: string;
@@ -36,8 +40,9 @@ interface ProfileScreenProps {
     vehicleType: VehicleType;
     gpsSharingEnabled: boolean;
   }) => Promise<void>;
-  onSeedDemoOrders: () => Promise<void>;
   onSyncOffline: () => Promise<void>;
+  onDeleteNotification: (notifId: string) => Promise<void>;
+  onClearNotifications: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -49,6 +54,13 @@ const EVENT_LABELS: Record<DeliveryEvent['type'], string> = {
   rescheduled: 'Reprogrammée',
 };
 
+const VEHICLE_OPTIONS: Array<{ value: VehicleType; label: string; icon: typeof Bike }> = [
+  { value: 'moto', label: 'Moto', icon: Bike },
+  { value: 'scooter', label: 'Scooter', icon: Bike },
+  { value: 'voiture', label: 'Voiture', icon: Car },
+  { value: 'velo', label: 'Vélo', icon: Bike },
+];
+
 export function ProfileScreen({
   profile,
   deliveredCount,
@@ -58,10 +70,11 @@ export function ProfileScreen({
   notifications,
   offlineQueueCount,
   isOnline,
-  seeding,
+  onBack,
   onSaveProfile,
-  onSeedDemoOrders,
   onSyncOffline,
+  onDeleteNotification,
+  onClearNotifications,
   onSignOut,
 }: ProfileScreenProps) {
   const [fullName, setFullName] = useState(profile.fullName);
@@ -71,6 +84,7 @@ export function ProfileScreen({
   const [gpsSharingEnabled, setGpsSharingEnabled] = useState(profile.gpsSharingEnabled);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [copiedUid, setCopiedUid] = useState(false);
   const [sectionTab, setSectionTab] = useState<'profil' | 'historique' | 'notifications'>('profil');
 
@@ -86,42 +100,62 @@ export function ProfileScreen({
     e.preventDefault();
     setSaving(true);
     setSavedNotice(false);
+    setErrorMsg('');
     try {
       await onSaveProfile({ fullName, phone, city, vehicleType, gpsSharingEnabled });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
+    } catch {
+      setErrorMsg("Impossible d'enregistrer vos modifications. Vérifiez votre connexion.");
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleGps = async () => {
-    const next = !gpsSharingEnabled;
+    const prev = gpsSharingEnabled;
+    const next = !prev;
     setGpsSharingEnabled(next);
-    await onSaveProfile({ fullName, phone, city, vehicleType, gpsSharingEnabled: next });
+    setErrorMsg('');
+    try {
+      await onSaveProfile({ fullName, phone, city, vehicleType, gpsSharingEnabled: next });
+    } catch {
+      setGpsSharingEnabled(prev);
+      setErrorMsg('Impossible de modifier le partage GPS pour le moment.');
+    }
   };
 
   const effectiveDelivered = Math.max(deliveredCount, profile.deliveredCount || 0);
   const effectiveFailed = Math.max(absentCount, profile.failedCount || 0);
 
   return (
-    <div className="flex flex-col min-h-full bg-slate-50 pb-24 lg:pb-8">
-      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between">
-        <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900">
-          Profil du livreur
-        </h1>
+    <div className="flex flex-col min-h-full bg-slate-50 pb-24 lg:pb-8 screen-enter">
+      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-6 h-16 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="lg:hidden h-10 w-10 rounded-xl hover:bg-slate-100 active:scale-[0.95] text-slate-700 flex items-center justify-center transition-all cursor-pointer shrink-0"
+            aria-label="Retour"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 truncate">
+            Profil du livreur
+          </h1>
+        </div>
         <button
           type="button"
-          onClick={onSignOut}
-          className="h-10 px-3 rounded-xl text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center gap-1.5 transition-colors cursor-pointer"
+          onClick={() => void onSignOut()}
+          className="h-10 px-3 rounded-xl text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
         >
           <LogOut className="w-4 h-4" />
-          <span>Déconnexion</span>
+          <span className="hidden sm:inline">Déconnexion</span>
         </button>
       </header>
 
       <div className="px-4 sm:px-6 py-6 max-w-2xl w-full mx-auto flex flex-col gap-5">
-        {/* Wireframe Top Avatar + 3 Stat Circles */}
+        {/* Wireframe Top Avatar + 3 Stat Boxes */}
         <section className="bg-white rounded-3xl border border-slate-200 p-6 flex flex-col items-center text-center shadow-xs">
           <AvatarCircle
             name={profile.fullName}
@@ -149,7 +183,9 @@ export function ProfileScreen({
             className="mt-3 h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs text-slate-700 font-mono flex items-center gap-2 max-w-full cursor-pointer transition-colors"
             title="Copier votre identifiant livreur pour SHOP CONNECT"
           >
-            <span className="truncate">ID : {profile.uid}</span>
+            <span className="truncate">
+              {copiedUid ? 'UID copié !' : `ID : ${profile.uid}`}
+            </span>
             {copiedUid ? (
               <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             ) : (
@@ -157,7 +193,7 @@ export function ProfileScreen({
             )}
           </button>
 
-          {/* 3 Rounded Stat Badges directly mirroring wireframe `○ ○ ○` */}
+          {/* 3 Rounded Stat Badges directly mirroring wireframe */}
           <div className="grid grid-cols-3 gap-3 w-full mt-6">
             <div className="rounded-2xl bg-emerald-50 border border-emerald-100 py-3.5 px-2">
               <div className="text-2xl font-extrabold font-mono text-emerald-800 tabular-nums">
@@ -209,18 +245,18 @@ export function ProfileScreen({
           <button
             type="button"
             onClick={() => setSectionTab('profil')}
-            className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
               sectionTab === 'profil'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Infos & GPS
+            Infos &amp; GPS
           </button>
           <button
             type="button"
             onClick={() => setSectionTab('historique')}
-            className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+            className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
               sectionTab === 'historique'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -232,7 +268,7 @@ export function ProfileScreen({
           <button
             type="button"
             onClick={() => setSectionTab('notifications')}
-            className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+            className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
               sectionTab === 'notifications'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -249,11 +285,17 @@ export function ProfileScreen({
             onSubmit={handleSave}
             className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-4 shadow-xs"
           >
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-900">
+                {errorMsg}
+              </div>
+            )}
+
             {/* Prominent Partage GPS Toggle matching wireframe */}
             <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
               <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                     gpsSharingEnabled
                       ? 'bg-teal-700 text-white'
                       : 'bg-slate-200 text-slate-600'
@@ -274,7 +316,7 @@ export function ProfileScreen({
                 type="button"
                 role="switch"
                 aria-checked={gpsSharingEnabled}
-                onClick={handleToggleGps}
+                onClick={() => void handleToggleGps()}
                 className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
                   gpsSharingEnabled ? 'bg-teal-700' : 'bg-slate-300'
                 }`}
@@ -315,45 +357,57 @@ export function ProfileScreen({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Ville
-                </label>
-                <select
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
-                >
-                  {SENEGAL_CITIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Ville
+              </label>
+              <select
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
+              >
+                {city && !SENEGAL_CITIES.includes(city) && (
+                  <option value={city}>{city}</option>
+                )}
+                {SENEGAL_CITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Véhicule
-                </label>
-                <select
-                  value={vehicleType}
-                  onChange={(e) => setVehicleType(e.target.value as VehicleType)}
-                  className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
-                >
-                  <option value="moto">Moto</option>
-                  <option value="scooter">Scooter</option>
-                  <option value="voiture">Voiture</option>
-                  <option value="velo">Vélo</option>
-                </select>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Véhicule
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {VEHICLE_OPTIONS.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = vehicleType === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setVehicleType(opt.value)}
+                      className={`h-11 rounded-xl border text-xs font-semibold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                        active
+                          ? 'border-teal-700 bg-teal-50 text-teal-800'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <button
               type="submit"
               disabled={saving}
-              className="w-full h-12 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              className="w-full h-12 rounded-2xl bg-teal-700 hover:bg-teal-800 active:scale-[0.985] text-white font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
             >
               {saving ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -375,7 +429,7 @@ export function ProfileScreen({
               <button
                 type="button"
                 disabled={!isOnline || offlineQueueCount === 0}
-                onClick={onSyncOffline}
+                onClick={() => void onSyncOffline()}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4 text-slate-600" />
@@ -403,12 +457,7 @@ export function ProfileScreen({
                     <div className="text-xs text-slate-600 mt-0.5">{evt.message}</div>
                   </div>
                   <div className="text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0">
-                    {evt.createdAt?.toDate
-                      ? evt.createdAt.toDate().toLocaleTimeString('fr-FR', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                      : ''}
+                    {safeFormatTimeFr(evt.createdAt)}
                   </div>
                 </div>
               ))
@@ -416,26 +465,58 @@ export function ProfileScreen({
           </div>
         )}
 
-        {/* Notifications dispatched to Shop Connect */}
+        {/* Notifications received from Shop Connect */}
         {sectionTab === 'notifications' && (
-          <div className="bg-white rounded-3xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-xs">
+          <div className="flex flex-col gap-2.5">
+            {notifications.length > 0 && (
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-semibold text-slate-500">
+                  {notifications.length} notification{notifications.length > 1 ? 's' : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void onClearNotifications()}
+                  className="h-8 px-2.5 rounded-lg text-xs font-semibold text-red-700 hover:bg-red-50 active:scale-[0.97] flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Tout supprimer</span>
+                </button>
+              </div>
+            )}
+
             {notifications.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                Les notifications envoyées aux clients et commerçants SHOP CONNECT apparaîtront ici.
+              <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center text-xs text-slate-500 shadow-xs">
+                Aucune notification SHOP CONNECT reçue pour le moment.
               </div>
             ) : (
               notifications.map((n) => (
-                <div key={n.notifId} className="p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900">{n.title}</span>
-                    <span className="text-[11px] font-semibold text-teal-800">
-                      {n.recipientRole === 'client' ? 'Client' : 'Commerçant'}
-                    </span>
+                <div
+                  key={n.notifId}
+                  className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 truncate">{n.title}</span>
+                      <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0">
+                        {safeFormatTimeFr(n.createdAt)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">{n.body}</p>
+                    {n.orderNumber && (
+                      <div className="text-[11px] text-teal-800 font-mono mt-1.5">
+                        Commande #{n.orderNumber}
+                      </div>
+                    )}
                   </div>
-                  <p className="text-xs text-slate-600 mt-1">{n.body}</p>
-                  <div className="text-[11px] text-slate-400 mt-1">
-                    Destinataire : {n.recipientName}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteNotification(n.notifId)}
+                    className="w-9 h-9 rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 active:scale-[0.94] flex items-center justify-center shrink-0 transition-all cursor-pointer"
+                    title="Supprimer cette notification"
+                    aria-label="Supprimer cette notification"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               ))
             )}

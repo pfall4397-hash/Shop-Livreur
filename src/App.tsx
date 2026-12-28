@@ -31,8 +31,11 @@ import {
 } from './lib/firebase';
 import {
   confirmOrderDelivered,
+  deleteAllCourierNotifications,
+  deleteCourierNotification,
   ensureCourierProfile,
   markOrderAbsent,
+  readDismissedNotificationIds,
   rescheduleAbsentOrder,
   scanOrderByToken,
   startOrderDelivery,
@@ -46,6 +49,7 @@ import {
   saveLastGpsPosition,
   smoothGpsCoords,
   sortAndOptimizeOrders,
+  toTimestampMs,
 } from './lib/geo';
 import {
   enqueueOfflineAction,
@@ -97,6 +101,23 @@ function ShopLivreurApp() {
 
   const lastSavedGpsRef = useRef<{ coords: Coordinates; ts: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const prevScreenRef = useRef<AppScreen>('scanner');
+  const dismissedNotifIdsRef = useRef<Set<string>>(new Set());
+
+  const navigateTo = useCallback((next: AppScreen) => {
+    setScreen((current) => {
+      if (next === 'profile' && current !== 'profile') {
+        prevScreenRef.current = current;
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -140,6 +161,7 @@ function ShopLivreurApp() {
           setSortAnchorPos(initialPos);
           lastRawGpsRef.current = initialPos;
           refreshLocalEvents(nextUser.uid);
+          dismissedNotifIdsRef.current = readDismissedNotificationIds(nextUser.uid);
         } catch (err) {
           console.error(err);
         }
@@ -148,6 +170,7 @@ function ShopLivreurApp() {
         setOrders([]);
         setEvents([]);
         setNotifications([]);
+        dismissedNotifIdsRef.current = new Set();
       }
       setAuthReady(true);
     });
@@ -205,22 +228,26 @@ function ShopLivreurApp() {
     const unsubNotifs = onSnapshot(
       notifQuery,
       (snap) => {
-        const items: AppNotification[] = snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            notifId: String(data.id || d.id),
-            orderId: String(data.orderId || ''),
-            orderNumber: String(data.orderId || '').slice(-6).toUpperCase(),
-            courierId: uid,
-            recipientRole: 'client',
-            recipientName: 'SHOP CONNECT',
-            title: String(data.title || 'Notification'),
-            body: String(data.body || ''),
-            read: Boolean(data.read),
-            createdAt: (data.createdAt as Timestamp) || Timestamp.now(),
-          };
-        });
-        items.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+        const dismissed = dismissedNotifIdsRef.current;
+        const items: AppNotification[] = snap.docs
+          .map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            const notifId = d.id;
+            return {
+              notifId,
+              orderId: String(data.orderId || ''),
+              orderNumber: String(data.orderId || '').slice(-6).toUpperCase(),
+              courierId: uid,
+              recipientRole: 'client' as const,
+              recipientName: 'SHOP CONNECT',
+              title: String(data.title || 'Notification'),
+              body: String(data.body || ''),
+              read: Boolean(data.read),
+              createdAt: (data.createdAt as Timestamp) || Timestamp.now(),
+            };
+          })
+          .filter((item) => !dismissed.has(item.notifId));
+        items.sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
         setNotifications(items);
       },
       (err) => {
@@ -470,9 +497,13 @@ function ShopLivreurApp() {
     if (!uid || pendingOrders.length === 0) return;
     const first = pendingOrders[0];
     setSelectedOrderId(first.orderId);
-    setScreen('detail');
+    navigateTo('detail');
     if (isOnline && first.deliveryStatus !== 'en_cours') {
-      await startOrderDelivery(uid, courierName, first, courierPos);
+      try {
+        await startOrderDelivery(uid, courierName, first, courierPos);
+      } catch {
+        // Keep navigating smoothly even if remote status update is delayed
+      }
     }
     refreshLocalEvents(uid);
     showToast(`Tournée lancée — 1er arrêt : ${first.customerName}.`);
@@ -496,6 +527,13 @@ function ShopLivreurApp() {
 
     try {
       await confirmOrderDelivered(uid, courierName, order, courierPos, note);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderId === order.orderId
+            ? { ...o, deliveryStatus: 'livree', deliveredAt: Timestamp.now() }
+            : o
+        )
+      );
       refreshLocalEvents(uid);
       showToast(`Livraison ${order.orderNumber} confirmée — client & commerçant notifiés.`);
 
@@ -503,7 +541,7 @@ function ShopLivreurApp() {
       if (remaining.length > 0) {
         setSelectedOrderId(remaining[0].orderId);
       } else {
-        setScreen('orders');
+        navigateTo('orders');
       }
     } catch {
       showToast('Permission refusée sur SHOP CONNECT — vérifiez que cette commande vous est bien attribuée.');
@@ -525,33 +563,41 @@ function ShopLivreurApp() {
       return;
     }
 
-    await markOrderAbsent(uid, courierName, order, courierPos, reason);
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.orderId === order.orderId ? { ...o, deliveryStatus: 'absent', notes: reason } : o
-      )
-    );
-    refreshLocalEvents(uid);
-    showToast(`Client absent signalé pour ${order.orderNumber}.`);
+    try {
+      await markOrderAbsent(uid, courierName, order, courierPos, reason);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderId === order.orderId ? { ...o, deliveryStatus: 'absent', notes: reason } : o
+        )
+      );
+      refreshLocalEvents(uid);
+      showToast(`Client absent signalé pour ${order.orderNumber}.`);
 
-    const remaining = pendingOrders.filter((o) => o.orderId !== order.orderId);
-    if (remaining.length > 0) {
-      setSelectedOrderId(remaining[0].orderId);
-    } else {
-      setScreen('orders');
+      const remaining = pendingOrders.filter((o) => o.orderId !== order.orderId);
+      if (remaining.length > 0) {
+        setSelectedOrderId(remaining[0].orderId);
+      } else {
+        navigateTo('orders');
+      }
+    } catch {
+      showToast("Impossible d'enregistrer l'absence pour le moment.");
     }
   };
 
   const handleReschedule = async (order: RankedOrder) => {
     if (!uid) return;
-    await rescheduleAbsentOrder(uid, order, courierPos);
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.orderId === order.orderId ? { ...o, deliveryStatus: 'en_attente' } : o
-      )
-    );
-    refreshLocalEvents(uid);
-    showToast(`Commande ${order.orderNumber} reprogrammée.`);
+    try {
+      await rescheduleAbsentOrder(uid, order, courierPos);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderId === order.orderId ? { ...o, deliveryStatus: 'en_attente' } : o
+        )
+      );
+      refreshLocalEvents(uid);
+      showToast(`Commande ${order.orderNumber} reprogrammée.`);
+    } catch {
+      showToast('Impossible de reprogrammer cette commande.');
+    }
   };
 
   const handleNextClient = async () => {
@@ -561,8 +607,12 @@ function ShopLivreurApp() {
     }
     setSelectedOrderId(nextPendingOrder.orderId);
     if (uid && isOnline && nextPendingOrder.deliveryStatus !== 'en_cours') {
-      await startOrderDelivery(uid, courierName, nextPendingOrder, courierPos);
-      refreshLocalEvents(uid);
+      try {
+        await startOrderDelivery(uid, courierName, nextPendingOrder, courierPos);
+        refreshLocalEvents(uid);
+      } catch {
+        // Keep moving to next client cleanly
+      }
     }
   };
 
@@ -589,6 +639,23 @@ function ShopLivreurApp() {
       void updateCourierLocation(uid, coords);
     }
     showToast(`Position simulée : ${label} (ordre GPS recalculé).`);
+  };
+
+  const handleDeleteNotification = async (notifId: string) => {
+    if (!uid) return;
+    dismissedNotifIdsRef.current.add(notifId);
+    setNotifications((prev) => prev.filter((n) => n.notifId !== notifId));
+    await deleteCourierNotification(uid, notifId);
+    showToast('Notification supprimée.');
+  };
+
+  const handleClearNotifications = async () => {
+    if (!uid || notifications.length === 0) return;
+    const ids = notifications.map((n) => n.notifId);
+    ids.forEach((id) => dismissedNotifIdsRef.current.add(id));
+    setNotifications([]);
+    await deleteAllCourierNotifications(uid, ids);
+    showToast('Toutes les notifications ont été supprimées.');
   };
 
   // ---- Loading / Auth Gate ----
@@ -630,15 +697,17 @@ function ShopLivreurApp() {
           offlineQueueCount={offlineQueueCount}
           isOnline={isOnline}
           onScanCode={handleScanCode}
-          onOpenProfile={() => setScreen('profile')}
-          onOpenOrders={() => setScreen('orders')}
-          onSeedDemoOrders={async () => {}}
-          seeding={false}
+          onOpenProfile={() => navigateTo('profile')}
+          onOpenOrders={() => navigateTo('orders')}
+          onOpenOrder={(orderId) => {
+            setSelectedOrderId(orderId);
+            navigateTo('detail');
+          }}
         />
       );
     }
 
-    if (screen === 'orders') {
+    if (screen === 'orders' || (screen === 'detail' && !selectedOrder)) {
       return (
         <OrdersScreen
           rankedOrders={rankedOrders}
@@ -648,10 +717,10 @@ function ShopLivreurApp() {
           onChangeSortMode={setSortMode}
           onSelectOrder={(orderId) => {
             setSelectedOrderId(orderId);
-            setScreen('detail');
+            navigateTo('detail');
           }}
           onStartTour={handleStartTour}
-          onOpenScanner={() => setScreen('scanner')}
+          onOpenScanner={() => navigateTo('scanner')}
         />
       );
     }
@@ -664,8 +733,8 @@ function ShopLivreurApp() {
           activeTotal={pendingOrders.length}
           vehicleType={profile.vehicleType}
           nextOrder={nextPendingOrder}
-          onBack={() => setScreen('orders')}
-          onOpenGpsMap={() => setScreen('map')}
+          onBack={() => navigateTo('orders')}
+          onOpenGpsMap={() => navigateTo('map')}
           onConfirmDelivered={handleConfirmDelivered}
           onMarkAbsent={handleMarkAbsent}
           onReschedule={handleReschedule}
@@ -685,17 +754,18 @@ function ShopLivreurApp() {
           notifications={notifications}
           offlineQueueCount={offlineQueueCount}
           isOnline={isOnline}
-          seeding={false}
+          onBack={() => navigateTo(prevScreenRef.current === 'profile' ? 'scanner' : prevScreenRef.current)}
           onSaveProfile={handleSaveProfile}
-          onSeedDemoOrders={async () => {}}
           onSyncOffline={syncOfflineQueue}
+          onDeleteNotification={handleDeleteNotification}
+          onClearNotifications={handleClearNotifications}
           onSignOut={() => signOut(auth)}
         />
       );
     }
 
     return (
-      <div className="h-[calc(100vh-4rem)] lg:h-full">
+      <div className="h-[calc(100dvh-4rem)] lg:h-full">
         <SenegalMap
           courierPos={courierPos}
           gpsActive={gpsActive}
@@ -706,7 +776,7 @@ function ShopLivreurApp() {
           vehicleType={profile.vehicleType}
           onSelectOrder={(orderId) => {
             setSelectedOrderId(orderId);
-            setScreen('detail');
+            navigateTo('detail');
           }}
           onNextClient={handleNextClient}
           onRequestRealGps={requestRealGps}
@@ -717,7 +787,7 @@ function ShopLivreurApp() {
   };
 
   return (
-    <div className="min-h-screen lg:h-screen bg-slate-50 flex flex-col lg:flex-row lg:overflow-hidden">
+    <div className="min-h-dvh lg:h-dvh bg-slate-50 flex flex-col lg:flex-row lg:overflow-hidden">
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden lg:flex lg:flex-col lg:w-60 bg-white border-r border-slate-200 shrink-0">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
@@ -738,7 +808,7 @@ function ShopLivreurApp() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setScreen(item.id)}
+                onClick={() => navigateTo(item.id)}
                 className={`h-12 px-3.5 rounded-2xl flex items-center justify-between text-sm font-semibold transition-colors cursor-pointer ${
                   active
                     ? 'bg-teal-50 text-teal-800'
@@ -774,10 +844,10 @@ function ShopLivreurApp() {
       </aside>
 
       {/* Main Content Pane */}
-      <main className="flex-1 lg:w-[460px] lg:flex-none lg:max-w-[500px] lg:overflow-y-auto lg:border-r lg:border-slate-200 bg-slate-50">
+      <main className="flex-1 lg:w-[460px] lg:flex-none lg:max-w-[500px] lg:overflow-y-auto lg:border-r lg:border-slate-200 bg-slate-50 touch-scroll">
         {screen === 'map' ? (
           <>
-            <div className="lg:hidden h-[calc(100vh-4rem)]">{renderMainPane()}</div>
+            <div className="lg:hidden h-[calc(100dvh-4rem)]">{renderMainPane()}</div>
             <div className="hidden lg:block h-full">
               <OrdersScreen
                 rankedOrders={rankedOrders}
@@ -787,10 +857,10 @@ function ShopLivreurApp() {
                 onChangeSortMode={setSortMode}
                 onSelectOrder={(orderId) => {
                   setSelectedOrderId(orderId);
-                  setScreen('detail');
+                  navigateTo('detail');
                 }}
                 onStartTour={handleStartTour}
-                onOpenScanner={() => setScreen('scanner')}
+                onOpenScanner={() => navigateTo('scanner')}
               />
             </div>
           </>
@@ -811,7 +881,7 @@ function ShopLivreurApp() {
           vehicleType={profile.vehicleType}
           onSelectOrder={(orderId) => {
             setSelectedOrderId(orderId);
-            setScreen('detail');
+            navigateTo('detail');
           }}
           onNextClient={handleNextClient}
           onRequestRealGps={requestRealGps}
@@ -822,10 +892,12 @@ function ShopLivreurApp() {
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 h-16 pb-safe"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3 h-16 pb-safe"
         aria-label="Navigation principale"
       >
-        {navItems.map((item) => {
+        {navItems
+          .filter((item) => item.id !== 'profile')
+          .map((item) => {
           const Icon = item.icon;
           const active =
             screen === item.id || (screen === 'detail' && item.id === 'orders');
@@ -833,8 +905,8 @@ function ShopLivreurApp() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setScreen(item.id)}
-              className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors cursor-pointer ${
+              onClick={() => navigateTo(item.id)}
+              className={`relative flex flex-col items-center justify-center min-h-[44px] active:scale-[0.94] transition-all cursor-pointer ${
                 active ? 'text-teal-700' : 'text-slate-500'
               }`}
             >
@@ -856,7 +928,7 @@ function ShopLivreurApp() {
 
       {/* Non-blocking Toast Banner */}
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] sm:max-w-md bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs sm:text-sm font-medium pointer-events-none">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] sm:max-w-md bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs sm:text-sm font-medium pointer-events-none sheet-enter">
           <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
           <span>{toast}</span>
         </div>

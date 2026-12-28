@@ -1,11 +1,14 @@
 import { Html5Qrcode } from 'html5-qrcode';
 import {
+  AlertCircle,
   ArrowRight,
   Camera,
   CameraOff,
   Check,
   CheckCircle2,
   Copy,
+  Flashlight,
+  FlashlightOff,
   ImageUp,
   Loader2,
   Printer,
@@ -13,10 +16,9 @@ import {
   ScanLine,
   WifiOff,
   X,
-  AlertCircle,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatDistance, formatFcfa } from '../lib/geo';
 import { CourierProfile, ShopOrder } from '../types';
 import { AvatarCircle } from './ProductVisual';
@@ -34,13 +36,14 @@ interface ScannerScreenProps {
   }>;
   onOpenProfile: () => void;
   onOpenOrders: () => void;
-  onSeedDemoOrders: () => Promise<void>;
-  seeding: boolean;
+  onOpenOrder: (orderId: string) => void;
 }
 
 function playBeep(success: boolean) {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
@@ -52,6 +55,9 @@ function playBeep(success: boolean) {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + (success ? 0.14 : 0.22));
+    osc.onended = () => {
+      void ctx.close().catch(() => undefined);
+    };
   } catch {
     // Ignore audio errors on muted browsers
   }
@@ -66,12 +72,13 @@ export function ScannerScreen({
   onScanCode,
   onOpenProfile,
   onOpenOrders,
-  onSeedDemoOrders,
-  seeding,
+  onOpenOrder,
 }: ScannerScreenProps) {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [startingCamera, setStartingCamera] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [showQrSheet, setShowQrSheet] = useState(false);
   const [copiedUid, setCopiedUid] = useState(false);
@@ -83,11 +90,14 @@ export function ScannerScreen({
   } | null>(null);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const startingRef = useRef(false);
+  const isMountedRef = useRef(true);
   const lastDecodedRef = useRef<{ value: string; ts: number }>({ value: '', ts: 0 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const stopCamera = async () => {
+  const stopCamera = useCallback(async () => {
     const inst = scannerRef.current;
+    scannerRef.current = null;
     if (inst) {
       try {
         if (inst.isScanning) {
@@ -97,38 +107,55 @@ export function ScannerScreen({
       } catch {
         // Already stopped
       }
-      scannerRef.current = null;
     }
-    setCameraActive(false);
-  };
-
-  const handleDecoded = async (rawValue: string) => {
-    const now = Date.now();
-    // Debounce same QR code inside 2.5 seconds
-    if (rawValue === lastDecodedRef.current.value && now - lastDecodedRef.current.ts < 2500) {
-      return;
+    if (isMountedRef.current) {
+      setCameraActive(false);
+      setTorchOn(false);
+      setTorchSupported(false);
     }
-    lastDecodedRef.current = { value: rawValue, ts: now };
+  }, []);
 
-    setProcessing(true);
-    try {
-      const result = await onScanCode(rawValue);
-      setFeedback(result);
-      const isOk = result.status === 'added' || result.status === 'queued';
-      playBeep(isOk);
-      if (navigator.vibrate) {
-        navigator.vibrate(isOk ? [60] : [80, 50, 80]);
+  const handleDecoded = useCallback(
+    async (rawValue: string) => {
+      const now = Date.now();
+      // Debounce same QR code inside 2.5 seconds
+      if (rawValue === lastDecodedRef.current.value && now - lastDecodedRef.current.ts < 2500) {
+        return;
       }
-    } finally {
-      setProcessing(false);
-    }
-  };
+      lastDecodedRef.current = { value: rawValue, ts: now };
+
+      if (isMountedRef.current) setProcessing(true);
+      try {
+        const result = await onScanCode(rawValue);
+        if (!isMountedRef.current) return;
+        setFeedback(result);
+        const isOk = result.status === 'added' || result.status === 'queued';
+        playBeep(isOk);
+        if (navigator.vibrate) {
+          navigator.vibrate(isOk ? [60] : [80, 50, 80]);
+        }
+      } catch {
+        if (!isMountedRef.current) return;
+        setFeedback({
+          status: 'not_found',
+          message: 'Erreur réseau lors de la vérification du QR code.',
+        });
+        playBeep(false);
+      } finally {
+        if (isMountedRef.current) setProcessing(false);
+      }
+    },
+    [onScanCode]
+  );
 
   const startCamera = async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     setCameraError('');
     setStartingCamera(true);
     try {
       await stopCamera();
+      if (!isMountedRef.current) return;
       const html5QrCode = new Html5Qrcode('shop-livreur-qr-reader');
       scannerRef.current = html5QrCode;
       await html5QrCode.start(
@@ -145,22 +172,55 @@ export function ScannerScreen({
           // Ignore per-frame decode misses
         }
       );
+
+      if (!isMountedRef.current) {
+        await stopCamera();
+        return;
+      }
+
       setCameraActive(true);
+      try {
+        const capabilities = html5QrCode.getRunningTrackCameraCapabilities();
+        setTorchSupported(Boolean(capabilities?.torchFeature?.()?.isSupported?.()));
+      } catch {
+        setTorchSupported(false);
+      }
     } catch {
-      setCameraError(
-        "Caméra inaccessible. Autorisez l'accès caméra ou importez une image QR."
-      );
-      setCameraActive(false);
+      if (isMountedRef.current) {
+        setCameraError(
+          "Caméra inaccessible. Autorisez l'accès caméra ou importez une image QR."
+        );
+        setCameraActive(false);
+      }
     } finally {
-      setStartingCamera(false);
+      startingRef.current = false;
+      if (isMountedRef.current) {
+        setStartingCamera(false);
+      }
+    }
+  };
+
+  const toggleTorch = async () => {
+    const inst = scannerRef.current;
+    if (!inst || !torchSupported) return;
+    const next = !torchOn;
+    try {
+      const capabilities = inst.getRunningTrackCameraCapabilities();
+      await capabilities?.torchFeature?.()?.apply?.(next);
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+      setTorchOn(false);
     }
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       void stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
 
   // Generate QR code data URLs whenever the QR sheet is opened
   useEffect(() => {
@@ -195,19 +255,30 @@ export function ScannerScreen({
     if (!file) return;
     setCameraError('');
     setProcessing(true);
+    let temp: Html5Qrcode | null = null;
     try {
-      const temp = new Html5Qrcode('shop-livreur-qr-file-helper');
+      temp = new Html5Qrcode('shop-livreur-qr-file-helper');
       const decoded = await temp.scanFile(file, false);
       temp.clear();
+      temp = null;
       await handleDecoded(decoded);
     } catch {
-      setFeedback({
-        status: 'not_found',
-        message: "Aucun QR code lisible détecté dans cette image.",
-      });
-      playBeep(false);
+      if (isMountedRef.current) {
+        setFeedback({
+          status: 'not_found',
+          message: 'Aucun QR code lisible détecté dans cette image.',
+        });
+        playBeep(false);
+      }
     } finally {
-      setProcessing(false);
+      if (temp) {
+        try {
+          temp.clear();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      if (isMountedRef.current) setProcessing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
@@ -217,13 +288,13 @@ export function ScannerScreen({
   ).length;
 
   return (
-    <div className="flex flex-col min-h-full bg-slate-50 pb-24 lg:pb-8">
+    <div className="flex flex-col min-h-full bg-slate-50 pb-24 lg:pb-8 screen-enter">
       {/* Top Bar matching wireframe: Circular Profile button top-left */}
       <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         <button
           type="button"
           onClick={onOpenProfile}
-          className="flex items-center gap-2.5 min-h-[44px] pr-2 rounded-full hover:bg-slate-100 transition-colors cursor-pointer"
+          className="flex items-center gap-2.5 min-h-[44px] pr-2 rounded-full hover:bg-slate-100 active:scale-[0.97] transition-all cursor-pointer"
           aria-label="Ouvrir mon profil livreur"
         >
           <AvatarCircle name={profile.fullName} photoUrl={profile.photoUrl} size="sm" />
@@ -239,7 +310,7 @@ export function ScannerScreen({
         <button
           type="button"
           onClick={onOpenOrders}
-          className="min-h-[44px] px-3 rounded-xl text-sm font-semibold text-teal-700 hover:bg-teal-50 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="min-h-[44px] px-3 rounded-xl text-sm font-semibold text-teal-700 hover:bg-teal-50 active:scale-[0.97] flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
         >
           <span>Commandes ({pendingCount})</span>
           <ArrowRight className="w-4 h-4" />
@@ -272,6 +343,21 @@ export function ScannerScreen({
                 <div className="absolute left-2 right-2 top-2 h-0.5 bg-teal-400 shadow-[0_0_12px_rgba(45,212,191,0.9)] scan-beam-anim" />
               )}
             </div>
+
+            {cameraActive && torchSupported && (
+              <button
+                type="button"
+                onClick={toggleTorch}
+                className={`absolute top-3 right-3 z-10 w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  torchOn
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-slate-950/60 text-white hover:bg-slate-950/80'
+                }`}
+                aria-label={torchOn ? 'Éteindre la lampe' : 'Allumer la lampe'}
+              >
+                {torchOn ? <FlashlightOff className="w-4 h-4" /> : <Flashlight className="w-4 h-4" />}
+              </button>
+            )}
 
             {!cameraActive && (
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 bg-slate-900">
@@ -308,7 +394,7 @@ export function ScannerScreen({
                 type="button"
                 disabled={startingCamera}
                 onClick={startCamera}
-                className="w-full h-13 rounded-2xl bg-teal-700 hover:bg-teal-800 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60"
+                className="w-full h-13 rounded-2xl bg-teal-700 hover:bg-teal-800 active:scale-[0.985] text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60"
               >
                 {startingCamera ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -320,8 +406,8 @@ export function ScannerScreen({
             ) : (
               <button
                 type="button"
-                onClick={stopCamera}
-                className="w-full h-13 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                onClick={() => void stopCamera()}
+                className="w-full h-13 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-[0.985] text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-all cursor-pointer"
               >
                 <CameraOff className="w-5 h-5" />
                 <span>Arrêter la caméra</span>
@@ -332,7 +418,7 @@ export function ScannerScreen({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="h-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="h-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.985] text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
                 <ImageUp className="w-4 h-4 text-slate-600" />
                 <span>Importer image QR</span>
@@ -352,7 +438,7 @@ export function ScannerScreen({
         {/* Instant Scan Result Feedback */}
         {feedback && (
           <div
-            className={`p-4 rounded-2xl border flex items-start gap-3 ${
+            className={`p-4 rounded-2xl border flex items-start gap-3 sheet-enter ${
               feedback.status === 'added'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                 : feedback.status === 'queued'
@@ -370,13 +456,23 @@ export function ScannerScreen({
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold leading-snug">{feedback.message}</p>
               {feedback.order && (
-                <p className="text-xs opacity-80 mt-1">
-                  {feedback.order.productName} · {feedback.order.customerNeighborhood},{' '}
-                  {feedback.order.customerCity} · {formatFcfa(feedback.order.totalPriceFcfa)}
-                  {feedback.order.distanceKmAtScan
-                    ? ` · ${formatDistance(feedback.order.distanceKmAtScan)}`
-                    : ''}
-                </p>
+                <>
+                  <p className="text-xs opacity-80 mt-1">
+                    {feedback.order.productName} · {feedback.order.customerNeighborhood},{' '}
+                    {feedback.order.customerCity} · {formatFcfa(feedback.order.totalPriceFcfa)}
+                    {feedback.order.distanceKmAtScan
+                      ? ` · ${formatDistance(feedback.order.distanceKmAtScan)}`
+                      : ''}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenOrder(feedback.order!.orderId)}
+                    className="mt-2.5 h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <span>Voir la commande</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </>
               )}
             </div>
             <button
@@ -426,7 +522,7 @@ export function ScannerScreen({
             <button
               type="button"
               onClick={onOpenOrders}
-              className="h-14 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-between transition-colors cursor-pointer"
+              className="h-14 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-[0.985] text-white font-semibold text-sm flex items-center justify-between transition-all cursor-pointer"
             >
               <span>Voir ma tournée ({scannedCount}/{pendingCount})</span>
               <ArrowRight className="w-5 h-5" />
@@ -435,7 +531,7 @@ export function ScannerScreen({
             <button
               type="button"
               onClick={() => setShowQrSheet(true)}
-              className="h-14 px-5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-900 font-semibold text-sm flex items-center justify-between transition-colors cursor-pointer"
+              className="h-14 px-5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 active:scale-[0.985] text-slate-900 font-semibold text-sm flex items-center justify-between transition-all cursor-pointer"
             >
               <span className="flex items-center gap-2">
                 <QrCode className="w-5 h-5 text-teal-700" />
@@ -449,15 +545,22 @@ export function ScannerScreen({
 
       {/* Modal: Printable / Tap-to-Scan Shop Connect QR Codes */}
       {showQrSheet && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-2xl max-h-[88vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-xl">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowQrSheet(false)}
+        >
+          <div
+            className="bg-white w-full sm:max-w-2xl max-h-[88vh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-xl sheet-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sm:hidden w-10 h-1 rounded-full bg-slate-300 mx-auto mt-2.5 shrink-0" />
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
                   QR Codes SHOP CONNECT
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Chaque QR contient uniquement un jeton sécurisé (aucune donnée personnelle exposée).
+                  Chaque QR contient uniquement l&apos;identifiant commande sécurisé.
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
@@ -481,48 +584,51 @@ export function ScannerScreen({
             </div>
 
             <div className="p-5 overflow-y-auto grid sm:grid-cols-2 gap-4">
-              {orders.map((order) => (
-                <div
-                  key={order.orderId}
-                  className="border border-slate-200 rounded-2xl p-4 flex flex-col items-center text-center bg-slate-50/50"
-                >
-                  {qrImages[order.orderId] ? (
-                    <img
-                      src={qrImages[order.orderId]}
-                      alt={`QR ${order.orderNumber}`}
-                      className="w-36 h-36 rounded-xl border border-slate-200 bg-white p-1.5"
-                    />
-                  ) : (
-                    <div className="w-36 h-36 rounded-xl border border-slate-200 bg-white flex items-center justify-center">
-                      <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
-                    </div>
-                  )}
-                  <div className="mt-3 font-mono text-xs font-semibold text-slate-900">
-                    {order.orderNumber}
-                  </div>
-                  <div className="text-sm font-bold text-slate-900 mt-0.5">
-                    {order.customerName}
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    {order.customerNeighborhood} · {order.customerCity}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setShowQrSheet(false);
-                      await handleDecoded(`SHOPCONNECT:${order.qrToken}`);
-                    }}
-                    disabled={order.deliveryStatus === 'livree'}
-                    className="mt-3 w-full h-10 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+              {orders.map((order) => {
+                const qrUrl = `https://pfall4397-hash.github.io/CHOP-CONNECT/#order-${encodeURIComponent(order.orderId)}`;
+                return (
+                  <div
+                    key={order.orderId}
+                    className="border border-slate-200 rounded-2xl p-4 flex flex-col items-center text-center bg-slate-50/50"
                   >
-                    {order.deliveryStatus === 'livree'
-                      ? 'Déjà livrée'
-                      : order.deliveryStatus === 'scannee' || order.deliveryStatus === 'en_cours'
-                      ? 'Tester doublon scan'
-                      : 'Simuler le scan'}
-                  </button>
-                </div>
-              ))}
+                    {qrImages[order.orderId] ? (
+                      <img
+                        src={qrImages[order.orderId]}
+                        alt={`QR ${order.orderNumber}`}
+                        className="w-36 h-36 rounded-xl border border-slate-200 bg-white p-1.5"
+                      />
+                    ) : (
+                      <div className="w-36 h-36 rounded-xl border border-slate-200 bg-white flex items-center justify-center">
+                        <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
+                      </div>
+                    )}
+                    <div className="mt-3 font-mono text-xs font-semibold text-slate-900">
+                      {order.orderNumber}
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 mt-0.5">
+                      {order.customerName}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {order.customerNeighborhood} · {order.customerCity}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setShowQrSheet(false);
+                        await handleDecoded(qrUrl);
+                      }}
+                      disabled={order.deliveryStatus === 'livree'}
+                      className="mt-3 w-full h-10 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      {order.deliveryStatus === 'livree'
+                        ? 'Déjà livrée'
+                        : order.deliveryStatus === 'scannee' || order.deliveryStatus === 'en_cours'
+                        ? 'Tester doublon scan'
+                        : 'Simuler le scan'}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

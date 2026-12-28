@@ -25,7 +25,7 @@ export function AuthGate() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:grid lg:grid-cols-12">
+    <div className="min-h-dvh bg-slate-50 flex flex-col lg:grid lg:grid-cols-12">
       {/* Visual Brand Column */}
       <div className="lg:col-span-7 bg-teal-800 text-white p-8 lg:p-16 flex flex-col justify-between relative overflow-hidden">
         <div className="relative z-10 flex items-center gap-3">

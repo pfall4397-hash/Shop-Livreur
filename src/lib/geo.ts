@@ -87,6 +87,46 @@ export function formatFcfa(amount: number): string {
 }
 
 /**
+ * Safely converts Firestore Timestamp, Date, number, or ISO string to epoch ms.
+ */
+export function toTimestampMs(value: unknown): number {
+  if (!value) return 0;
+  if (typeof value === 'object' && value !== null) {
+    const maybe = value as { toMillis?: () => number; seconds?: number };
+    if (typeof maybe.toMillis === 'function') {
+      const ms = maybe.toMillis();
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (value instanceof Date) {
+      const ms = value.getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof maybe.seconds === 'number' && Number.isFinite(maybe.seconds)) {
+      return maybe.seconds * 1000;
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+export function safeFormatTimeFr(value: unknown): string {
+  const ms = toTimestampMs(value);
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleTimeString('fr-FR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Orders pending deliveries from closest to farthest using either direct distance
  * from courier or chained nearest-neighbor route optimization.
  */
@@ -141,8 +181,8 @@ export function sortAndOptimizeOrders(
       return { ...order, distanceFromCourierKm: d, legDistanceKm: d };
     })
     .sort((a, b) => {
-      const tA = a.deliveredAt?.toMillis() || a.updatedAt?.toMillis() || 0;
-      const tB = b.deliveredAt?.toMillis() || b.updatedAt?.toMillis() || 0;
+      const tA = toTimestampMs(a.deliveredAt) || toTimestampMs(a.updatedAt);
+      const tB = toTimestampMs(b.deliveredAt) || toTimestampMs(b.updatedAt);
       return tB - tA;
     });
 
@@ -212,8 +252,8 @@ export async function fetchRoadRoute(
   }
 }
 
-export function buildExternalGpsUrl(lat: number, lng: number, label: string): string {
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}&travelmode=driving&dir_action=navigate&destination_name=${encodeURIComponent(label)}`;
+export function buildExternalGpsUrl(lat: number, lng: number, _label?: string): string {
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}&travelmode=driving&dir_action=navigate`;
 }
 
 const LAST_GPS_KEY = 'shop_livreur_last_gps_v1';
