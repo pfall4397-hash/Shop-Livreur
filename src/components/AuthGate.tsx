@@ -31,9 +31,9 @@ export function AuthGate() {
       <div className="lg:col-span-7 bg-teal-800 text-white p-8 lg:p-16 flex flex-col justify-between relative overflow-hidden">
         <div className="relative z-10 flex items-center gap-3">
           <img
-            src={`${import.meta.env.BASE_URL}app-icon-v4.png`}
+            src={`${import.meta.env.BASE_URL}app-icon-v5.png`}
             alt="SHOP LIVREUR"
-            className="w-12 h-12 rounded-2xl shadow-md object-cover shrink-0"
+            className="w-12 h-12 rounded-2xl bg-white shadow-md object-contain p-0.5 shrink-0"
           />
           <span className="text-xl font-bold tracking-tight font-display whitespace-nowrap">
             SHOP LIVREUR

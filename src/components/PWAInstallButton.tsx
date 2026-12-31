@@ -70,9 +70,9 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
             <img
-              src={`${import.meta.env.BASE_URL}app-icon-v4.png`}
+              src={`${import.meta.env.BASE_URL}app-icon-v5.png`}
               alt="SHOP LIVREUR"
-              className="w-11 h-11 rounded-2xl shadow-xs object-cover shrink-0"
+              className="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 shadow-xs object-contain p-0.5 shrink-0"
             />
             <div>
               <h3 id="pwa-guide-title" className="text-base font-extrabold text-slate-900">
@@ -178,9 +178,9 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
           className={`lg:hidden fixed left-3 right-3 bottom-20 z-30 bg-slate-900 text-white rounded-2xl p-3 shadow-xl border border-slate-800 flex items-center gap-3 sheet-enter ${className}`}
         >
           <img
-            src={`${import.meta.env.BASE_URL}app-icon-v4.png`}
+            src={`${import.meta.env.BASE_URL}app-icon-v5.png`}
             alt="SHOP LIVREUR"
-            className="w-10 h-10 rounded-xl shadow-xs object-cover shrink-0"
+            className="w-10 h-10 rounded-xl bg-white border border-slate-200/80 shadow-xs object-contain p-0.5 shrink-0"
           />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-bold leading-tight truncate">
@@ -219,9 +219,9 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
         >
           <div className="flex items-center gap-3 min-w-0">
             <img
-              src={`${import.meta.env.BASE_URL}app-icon-v4.png`}
+              src={`${import.meta.env.BASE_URL}app-icon-v5.png`}
               alt="SHOP LIVREUR"
-              className="w-11 h-11 rounded-2xl shadow-xs object-cover shrink-0"
+              className="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 shadow-xs object-contain p-0.5 shrink-0"
             />
             <div className="min-w-0">
               <div className="text-sm font-extrabold text-slate-900">
