@@ -17,11 +17,11 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'app-icon-pro.png',
-          'apple-touch-icon-pro.png',
-          'icon-pro-192.png',
-          'icon-pro-512.png',
-          'icon-pro-maskable-512.png',
+          'app-icon-v3.png',
+          'apple-touch-icon-v3.png',
+          'icon-v3-192.png',
+          'icon-v3-512.png',
+          'icon-v3-maskable-512.png',
         ],
         manifest: {
           id: '/Shop-Livreur/',
@@ -30,8 +30,8 @@ export default defineConfig(() => {
           description:
             'Application de scan QR code, tri GPS et navigation sur carte du Sénégal pour les livreurs SHOP CONNECT.',
           lang: 'fr',
-          theme_color: '#0F766E',
-          background_color: '#FFFFFF',
+          theme_color: '#0D9468',
+          background_color: '#0D9468',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/Shop-Livreur/',
@@ -39,19 +39,19 @@ export default defineConfig(() => {
           categories: ['business', 'navigation'],
           icons: [
             {
-              src: 'icon-pro-192.png',
+              src: 'icon-v3-192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'icon-pro-512.png',
+              src: 'icon-v3-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'icon-pro-maskable-512.png',
+              src: 'icon-v3-maskable-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
