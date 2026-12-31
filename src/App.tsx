@@ -664,7 +664,7 @@ function ShopLivreurApp() {
     return (
       <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center gap-4 text-slate-700">
         <img
-          src={`${import.meta.env.BASE_URL}app-icon-v5.png`}
+          src={`${import.meta.env.BASE_URL}app-icon-v6.png`}
           alt="SHOP LIVREUR"
           className="w-24 h-24 rounded-3xl bg-white border border-slate-200/80 shadow-md object-contain p-1"
         />
@@ -800,7 +800,7 @@ function ShopLivreurApp() {
       <aside className="hidden lg:flex lg:flex-col lg:w-60 bg-white border-r border-slate-200 shrink-0">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
           <img
-            src={`${import.meta.env.BASE_URL}app-icon-v5.png`}
+            src={`${import.meta.env.BASE_URL}app-icon-v6.png`}
             alt="SHOP LIVREUR"
             className="w-10 h-10 rounded-xl bg-white border border-slate-200/80 shadow-xs object-contain p-0.5 shrink-0"
           />
