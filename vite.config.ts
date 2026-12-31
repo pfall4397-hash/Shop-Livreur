@@ -17,7 +17,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
+          'app-icon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -31,7 +31,7 @@ export default defineConfig(() => {
             'Application de scan QR code, tri GPS et navigation sur carte du Sénégal pour les livreurs SHOP CONNECT.',
           lang: 'fr',
           theme_color: '#0F766E',
-          background_color: '#0F766E',
+          background_color: '#FFFFFF',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/Shop-Livreur/',

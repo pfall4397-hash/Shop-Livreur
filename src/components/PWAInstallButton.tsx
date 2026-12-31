@@ -4,7 +4,6 @@ import {
   MoreVertical,
   PlusSquare,
   Share,
-  Smartphone,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -70,9 +69,11 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-teal-700 text-white flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
-            </div>
+            <img
+              src={`${import.meta.env.BASE_URL}app-icon.png`}
+              alt="SHOP LIVREUR"
+              className="w-11 h-11 rounded-2xl border border-slate-200 bg-white object-contain p-0.5 shrink-0"
+            />
             <div>
               <h3 id="pwa-guide-title" className="text-base font-extrabold text-slate-900">
                 Installer SHOP LIVREUR
@@ -176,9 +177,11 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
         <div
           className={`lg:hidden fixed left-3 right-3 bottom-20 z-30 bg-slate-900 text-white rounded-2xl p-3 shadow-xl border border-slate-800 flex items-center gap-3 sheet-enter ${className}`}
         >
-          <div className="w-10 h-10 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0">
-            <Download className="w-5 h-5" />
-          </div>
+          <img
+            src={`${import.meta.env.BASE_URL}app-icon.png`}
+            alt="SHOP LIVREUR"
+            className="w-10 h-10 rounded-xl bg-white object-contain p-0.5 shrink-0"
+          />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-bold leading-tight truncate">
               Installer SHOP LIVREUR
@@ -215,9 +218,11 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
           className={`bg-white rounded-3xl border border-teal-200 p-4 sm:p-5 flex items-center justify-between gap-3 shadow-xs ${className}`}
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-teal-700 text-white flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
-            </div>
+            <img
+              src={`${import.meta.env.BASE_URL}app-icon.png`}
+              alt="SHOP LIVREUR"
+              className="w-11 h-11 rounded-2xl border border-slate-200 bg-white object-contain p-0.5 shrink-0"
+            />
             <div className="min-w-0">
               <div className="text-sm font-extrabold text-slate-900">
                 Installer l&apos;application

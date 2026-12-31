@@ -30,9 +30,11 @@ export function AuthGate() {
       {/* Visual Brand Column */}
       <div className="lg:col-span-7 bg-teal-800 text-white p-8 lg:p-16 flex flex-col justify-between relative overflow-hidden">
         <div className="relative z-10 flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-xs flex items-center justify-center">
-            <QrCode className="w-6 h-6 text-white" />
-          </div>
+          <img
+            src={`${import.meta.env.BASE_URL}app-icon.png`}
+            alt="SHOP LIVREUR"
+            className="w-11 h-11 rounded-2xl bg-white shadow-sm object-contain p-0.5 shrink-0"
+          />
           <span className="text-xl font-bold tracking-tight font-display whitespace-nowrap">
             SHOP LIVREUR
           </span>
