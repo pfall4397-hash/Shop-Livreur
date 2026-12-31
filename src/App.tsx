@@ -22,6 +22,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { OrderDetailScreen } from './components/OrderDetailScreen';
 import { OrdersScreen, RankedOrder } from './components/OrdersScreen';
 import { ProfileScreen } from './components/ProfileScreen';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ScannerScreen } from './components/ScannerScreen';
 import { SenegalMap } from './components/SenegalMap';
 import {
@@ -829,7 +830,8 @@ function ShopLivreurApp() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 text-xs text-slate-500">
+        <div className="p-4 border-t border-slate-200 flex flex-col gap-3 text-xs text-slate-500">
+          <PWAInstallButton variant="button" />
           {!isOnline ? (
             <div className="flex items-center gap-2 text-amber-700 font-semibold">
               <WifiOff className="w-4 h-4" />
@@ -925,6 +927,11 @@ function ShopLivreurApp() {
           );
         })}
       </nav>
+
+      {/* Dismissible Mobile PWA Install Banner (hidden on map/detail to keep view unobstructed) */}
+      {(screen === 'scanner' || screen === 'orders') && (
+        <PWAInstallButton variant="banner" />
+      )}
 
       {/* Non-blocking Toast Banner */}
       {toast && (

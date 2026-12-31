@@ -2,6 +2,7 @@ import { signInWithPopup } from 'firebase/auth';
 import { Loader2, MapPin, QrCode, Route, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { auth, googleProvider } from '../lib/firebase';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function AuthGate() {
   const [loading, setLoading] = useState(false);
@@ -116,6 +117,8 @@ export function AuthGate() {
             )}
             <span>{loading ? 'Connexion en cours…' : 'Continuer avec Google'}</span>
           </button>
+
+          <PWAInstallButton variant="button" className="mt-3" />
 
           <p className="text-xs text-slate-500 mt-6 leading-relaxed">
             Chaque livreur accède uniquement aux commandes qui lui sont attribuées. Vos scans sont aussi sauvegardés localement si le réseau coupe.

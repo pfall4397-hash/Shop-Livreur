@@ -22,6 +22,7 @@ import {
   VehicleType,
 } from '../types';
 import { AvatarCircle } from './ProductVisual';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileScreenProps {
   profile: CourierProfile;
@@ -239,6 +240,9 @@ export function ProfileScreen({
             </div>
           </div>
         </section>
+
+        {/* Mobile App Installation Card */}
+        <PWAInstallButton variant="card" />
 
         {/* Sub-navigation tabs */}
         <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/70 rounded-xl">

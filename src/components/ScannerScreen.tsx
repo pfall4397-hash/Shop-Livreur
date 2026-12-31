@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatDistance, formatFcfa } from '../lib/geo';
 import { CourierProfile, ShopOrder } from '../types';
 import { AvatarCircle } from './ProductVisual';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ScannerScreenProps {
   profile: CourierProfile;
@@ -434,6 +435,8 @@ export function ScannerScreen({
             />
           </div>
         </section>
+
+        <PWAInstallButton variant="button" />
 
         {/* Instant Scan Result Feedback */}
         {feedback && (
