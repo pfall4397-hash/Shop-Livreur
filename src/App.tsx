@@ -793,9 +793,9 @@ function ShopLivreurApp() {
       <aside className="hidden lg:flex lg:flex-col lg:w-60 bg-white border-r border-slate-200 shrink-0">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
           <img
-            src={`${import.meta.env.BASE_URL}app-icon.png`}
+            src={`${import.meta.env.BASE_URL}app-icon-pro.png`}
             alt="SHOP LIVREUR"
-            className="w-9 h-9 rounded-xl border border-slate-200 bg-white object-contain p-0.5 shrink-0"
+            className="w-10 h-10 rounded-xl border border-slate-200/80 bg-white shadow-xs object-contain shrink-0"
           />
           <span className="font-display font-extrabold text-base tracking-tight text-slate-900 whitespace-nowrap">
             SHOP LIVREUR

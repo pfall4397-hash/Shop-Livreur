@@ -17,11 +17,11 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'app-icon.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
+          'app-icon-pro.png',
+          'apple-touch-icon-pro.png',
+          'icon-pro-192.png',
+          'icon-pro-512.png',
+          'icon-pro-maskable-512.png',
         ],
         manifest: {
           id: '/Shop-Livreur/',
@@ -39,19 +39,19 @@ export default defineConfig(() => {
           categories: ['business', 'navigation'],
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: 'icon-pro-192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: 'icon-pro-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: 'icon-pro-maskable-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

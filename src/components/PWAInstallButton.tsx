@@ -70,7 +70,7 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
             <img
-              src={`${import.meta.env.BASE_URL}app-icon.png`}
+              src={`${import.meta.env.BASE_URL}app-icon-pro.png`}
               alt="SHOP LIVREUR"
               className="w-11 h-11 rounded-2xl border border-slate-200 bg-white object-contain p-0.5 shrink-0"
             />
@@ -178,7 +178,7 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
           className={`lg:hidden fixed left-3 right-3 bottom-20 z-30 bg-slate-900 text-white rounded-2xl p-3 shadow-xl border border-slate-800 flex items-center gap-3 sheet-enter ${className}`}
         >
           <img
-            src={`${import.meta.env.BASE_URL}app-icon.png`}
+            src={`${import.meta.env.BASE_URL}app-icon-pro.png`}
             alt="SHOP LIVREUR"
             className="w-10 h-10 rounded-xl bg-white object-contain p-0.5 shrink-0"
           />
@@ -219,7 +219,7 @@ export function PWAInstallButton({ variant, className = '' }: PWAInstallButtonPr
         >
           <div className="flex items-center gap-3 min-w-0">
             <img
-              src={`${import.meta.env.BASE_URL}app-icon.png`}
+              src={`${import.meta.env.BASE_URL}app-icon-pro.png`}
               alt="SHOP LIVREUR"
               className="w-11 h-11 rounded-2xl border border-slate-200 bg-white object-contain p-0.5 shrink-0"
             />
