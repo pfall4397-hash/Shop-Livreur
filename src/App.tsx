@@ -662,9 +662,16 @@ function ShopLivreurApp() {
   // ---- Loading / Auth Gate ----
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-slate-700">
-        <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
-        <span className="text-sm font-medium">Chargement de SHOP LIVREUR…</span>
+      <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center gap-4 text-slate-700">
+        <img
+          src={`${import.meta.env.BASE_URL}app-icon-v4.png`}
+          alt="SHOP LIVREUR"
+          className="w-20 h-20 rounded-3xl shadow-md object-cover"
+        />
+        <div className="flex items-center gap-2">
+          <Loader2 className="w-5 h-5 animate-spin text-teal-700" />
+          <span className="text-sm font-semibold">Chargement de SHOP LIVREUR…</span>
+        </div>
       </div>
     );
   }
@@ -793,7 +800,7 @@ function ShopLivreurApp() {
       <aside className="hidden lg:flex lg:flex-col lg:w-60 bg-white border-r border-slate-200 shrink-0">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
           <img
-            src={`${import.meta.env.BASE_URL}app-icon-v3.png`}
+            src={`${import.meta.env.BASE_URL}app-icon-v4.png`}
             alt="SHOP LIVREUR"
             className="w-10 h-10 rounded-xl shadow-xs object-cover shrink-0"
           />
